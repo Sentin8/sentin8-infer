@@ -1,0 +1,15 @@
+{
+  "vertical": "sentin8",
+  "services": [
+    {
+      "service_type": "sentin8:infer",
+      "subdomain": "infer",
+      "binary": "sentin8-infer",
+      "telemetry_property": {
+        "slug": "infer",
+        "name": "Sentin8:Infer Platform Telemetry"
+      },
+      "exposure": "internal"
+    }
+  ]
+}

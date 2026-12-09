@@ -1,0 +1,343 @@
+// SPDX-FileCopyrightText: Copyright Logically Magic Inc. <hello@logicallymagic.com>
+// SPDX-FileCopyrightText: Copyright Hamid Jahanzad <Hamid@Jahanzad.com>
+// SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Infer
+// SPDX-License-Identifier: Apache-2.0
+
+//! The model loader (infer DESIGN.md §2): metadata-driven family loading.
+//!
+//! A registry row names a `family`; the family maps to a loader plus the
+//! artifact's own tokenizer and chat-template files. Weights are fetched
+//! from Sentin8:Storage and the sha256 verified BEFORE any tensor enters
+//! memory (invariant 3) - a mismatched artifact never loads.
+//!
+//! Supported families today: `llama` (the llama-architecture GGUF quantized
+//! loaders - llama, mistral, qwen2 and kin share the GGUF `llama.*`
+//! metadata namespace) and `bert` (safetensors pooling models for
+//! embeddings). A new family is a loader arm plus a registry row, never a
+//! per-model branch in a handler.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::Arc;
+
+use anyhow::{anyhow, Context, Result};
+use sha2::{Digest, Sha256};
+
+use crate::wire::ModelSpec;
+
+/// A fully loaded chat model: quantized weights + tokenizer + template.
+pub struct LoadedChatModel {
+    /// The quantized llama-architecture weights.
+    pub weights: candle_transformers::models::quantized_llama::ModelWeights,
+    /// The artifact's tokenizer (tokenizer.json).
+    pub tokenizer: tokenizers::Tokenizer,
+    /// The chat template (tokenizer_config.json's `chat_template`).
+    pub template: minijinja::Environment<'static>,
+    /// The raw chat-template source (rendered per request).
+    pub template_source: String,
+    /// BOS token id (when the tokenizer defines one).
+    pub bos: Option<u32>,
+    /// EOS token id (generation halts).
+    pub eos: u32,
+    /// Declared context window (input cap enforcement uses this).
+    pub context_length: usize,
+}
+
+/// A fully loaded embedding model: BERT weights + tokenizer + dims.
+pub struct LoadedEmbedModel {
+    /// The BERT model.
+    pub model: candle_transformers::models::bert::BertModel,
+    /// The artifact's tokenizer.
+    pub tokenizer: tokenizers::Tokenizer,
+    /// The embedding dimensionality (hidden size).
+    pub dims: usize,
+    /// The pooling model's max positions (input cap enforcement).
+    pub max_positions: usize,
+}
+
+/// The bytes of one artifact, digest-verified (infer DESIGN.md §6:
+/// sha256 is verified before load, every load).
+#[derive(Debug)]
+pub struct VerifiedArtifact {
+    /// The artifact bytes.
+    pub bytes: Vec<u8>,
+    /// The verified digest (hex).
+    pub sha256: String,
+}
+
+/// Stream `reader` fully, hashing as it goes; verify against `expected`.
+pub fn verify_artifact<R: Read>(mut reader: R, expected: &str) -> Result<VerifiedArtifact> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut total = Vec::new();
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .context("artifact read failed")?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total.extend_from_slice(&buf[..n]);
+    }
+    let digest = hex(&hasher.finalize());
+    if !digest.eq_ignore_ascii_case(expected) {
+        return Err(anyhow!(
+            "artifact digest mismatch: expected {expected}, computed {digest} - the artifact never loads"
+        ));
+    }
+    Ok(VerifiedArtifact {
+        bytes: total,
+        sha256: digest,
+    })
+}
+
+/// Lowercase hex of a digest.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Load a chat model (family `llama`) from a verified GGUF artifact.
+///
+/// The GGUF reader is given the in-memory bytes; the quantized loader
+/// builds tensors on `device`. The tokenizer and chat template come from
+/// the artifact's own files - never from per-model code.
+pub fn load_chat(
+    spec: &ModelSpec,
+    weights_artifact: VerifiedArtifact,
+    tokenizer_json: &[u8],
+    tokenizer_config: Option<&[u8]>,
+    device: &candle_core::Device,
+) -> Result<LoadedChatModel> {
+    if spec.family != "llama" {
+        return Err(anyhow!(
+            "family '{}' has no chat loader (supported: llama)",
+            spec.family
+        ));
+    }
+    let mut cursor = std::io::Cursor::new(&weights_artifact.bytes);
+    let content = candle_core::quantized::gguf_file::Content::read(&mut cursor)
+        .map_err(|e| anyhow!("gguf parse failed: {e}"))?;
+    let weights = candle_transformers::models::quantized_llama::ModelWeights::from_gguf(
+        content,
+        &mut cursor,
+        device,
+    )
+    .map_err(|e| anyhow!("quantized weights load failed: {e}"))?;
+
+    // Tokenizer + special tokens from the artifact's files.
+    let tokenizer = tokenizers::Tokenizer::from_bytes(tokenizer_json)
+        .map_err(|e| anyhow!("tokenizer parse failed: {e}"))?;
+    let (bos, eos) = special_tokens(&tokenizer)?;
+
+    // Chat template: the tokenizer_config's `chat_template` member. A
+    // missing template on a chat model is a load failure (invariant 9 -
+    // no estimate-when-missing fallback).
+    let template_source = tokenizer_config
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+        .and_then(|v| v.get("chat_template").and_then(|t| t.as_str()).map(str::to_string))
+        .ok_or_else(|| anyhow!("chat model artifact carries no chat_template"))?;
+    let template = minijinja::Environment::new();
+    let _ = template_source.clone();
+
+    Ok(LoadedChatModel {
+        weights,
+        tokenizer,
+        template,
+        template_source,
+        bos,
+        eos,
+        context_length: spec.context_length,
+    })
+}
+
+/// Load an embedding model (family `bert`) from safetensors bytes.
+pub fn load_embed(
+    spec: &ModelSpec,
+    weights_artifact: VerifiedArtifact,
+    tokenizer_json: &[u8],
+    config_json: &[u8],
+    device: &candle_core::Device,
+) -> Result<LoadedEmbedModel> {
+    if spec.family != "bert" {
+        return Err(anyhow!(
+            "family '{}' has no embedding loader (supported: bert)",
+            spec.family
+        ));
+    }
+    let config: candle_transformers::models::bert::Config = serde_json::from_slice(config_json)
+        .map_err(|e| anyhow!("bert config parse failed: {e}"))?;
+    // The artifact rides in memory: the safetensors reader takes the
+    // verified bytes directly (the digest check already pinned them).
+    let vb = candle_nn::VarBuilder::from_buffered_safetensors(
+        weights_artifact.bytes.clone(),
+        candle_core::DType::F32,
+        device,
+    )
+    .map_err(|e| anyhow!("safetensors parse failed: {e}"))?;
+    let model = candle_transformers::models::bert::BertModel::load(vb, &config)
+        .map_err(|e| anyhow!("bert weights load failed: {e}"))?;
+    let tokenizer = tokenizers::Tokenizer::from_bytes(tokenizer_json)
+        .map_err(|e| anyhow!("tokenizer parse failed: {e}"))?;
+    let dims = spec.embedding_dims.unwrap_or(config.hidden_size);
+    Ok(LoadedEmbedModel {
+        model,
+        tokenizer,
+        dims,
+        max_positions: config.max_position_embeddings,
+    })
+}
+
+/// Resolve BOS/EOS from the artifact tokenizer's vocab.
+fn special_tokens(tokenizer: &tokenizers::Tokenizer) -> Result<(Option<u32>, u32)> {
+    let bos = tokenizer
+        .token_to_id("<|begin_of_text|>")
+        .or_else(|| tokenizer.token_to_id("<s>"))
+        .or_else(|| tokenizer.token_to_id("<|startoftext|>"));
+    let eos = tokenizer
+        .token_to_id("<|end_of_text|>")
+        .or_else(|| tokenizer.token_to_id("</s>"))
+        .ok_or_else(|| anyhow!("tokenizer carries no EOS token"))?;
+    Ok((bos, eos))
+}
+
+/// The in-memory registry snapshot (infer DESIGN.md §3): boot-loaded from
+/// `infer.models`, invalidated by the model events + TTL backstop. A read
+/// touches NO database (invariant 5) - the hot path is pure memory.
+pub struct ModelRegistry {
+    /// All rows by id.
+    rows: std::sync::RwLock<HashMap<uuid::Uuid, Arc<ModelSpec>>>,
+    /// Served-name index.
+    by_name: std::sync::RwLock<HashMap<String, uuid::Uuid>>,
+    /// The active pair ids.
+    active_chat: std::sync::RwLock<Option<uuid::Uuid>>,
+    active_embedding: std::sync::RwLock<Option<uuid::Uuid>>,
+}
+
+impl ModelRegistry {
+    /// An empty registry (boot populates it).
+    pub fn empty() -> Self {
+        Self {
+            rows: std::sync::RwLock::new(HashMap::new()),
+            by_name: std::sync::RwLock::new(HashMap::new()),
+            active_chat: std::sync::RwLock::new(None),
+            active_embedding: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// Replace the whole snapshot (boot load / event refresh).
+    pub fn replace(&self, specs: Vec<ModelSpec>) {
+        let mut rows = self.rows.write().unwrap();
+        let mut by_name = self.by_name.write().unwrap();
+        let mut active_chat = self.active_chat.write().unwrap();
+        let mut active_embedding = self.active_embedding.write().unwrap();
+        rows.clear();
+        by_name.clear();
+        *active_chat = None;
+        *active_embedding = None;
+        for s in specs {
+            match s.status.as_str() {
+                "active_chat" => *active_chat = Some(s.id),
+                "active_embedding" => *active_embedding = Some(s.id),
+                _ => {}
+            }
+            by_name.insert(s.name.clone(), s.id);
+            rows.insert(s.id, Arc::new(s));
+        }
+    }
+
+    /// The active chat model spec.
+    pub fn active_chat(&self) -> Option<Arc<ModelSpec>> {
+        let id = *self.active_chat.read().unwrap();
+        id.and_then(|id| self.rows.read().unwrap().get(&id).cloned())
+    }
+
+    /// The active embedding model spec.
+    pub fn active_embedding(&self) -> Option<Arc<ModelSpec>> {
+        let id = *self.active_embedding.read().unwrap();
+        id.and_then(|id| self.rows.read().unwrap().get(&id).cloned())
+    }
+
+    /// Every non-retired spec (the `/v1/models` answer).
+    pub fn list(&self) -> Vec<Arc<ModelSpec>> {
+        self.rows
+            .read()
+            .unwrap()
+            .values()
+            .filter(|s| s.status != "retired")
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(name: &str, status: &str) -> ModelSpec {
+        ModelSpec {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            family: "llama".into(),
+            quantization: "q8_0".into(),
+            context_length: 4096,
+            embedding_dims: None,
+            storage_ref: "infer/test.gguf".into(),
+            tokenizer_ref: "infer/test-tokenizer.json".into(),
+            config_ref: Some("infer/test-tokenizer_config.json".into()),
+            sha256: "a".repeat(64),
+            status: status.into(),
+        }
+    }
+
+    /// Exactly one active chat + one active embedding (invariant 1, the
+    /// snapshot side; the partial unique indexes are the structural side).
+    #[test]
+    fn registry_tracks_active_pair() {
+        let r = ModelRegistry::empty();
+        r.replace(vec![
+            spec("chat", "active_chat"),
+            spec("emb", "active_embedding"),
+            spec("old", "retired"),
+        ]);
+        assert_eq!(r.active_chat().unwrap().name, "chat");
+        assert_eq!(r.active_embedding().unwrap().name, "emb");
+        // Retired rows never appear in the served list.
+        assert!(r.list().iter().all(|s| s.name != "old"));
+    }
+
+    /// Digest mismatch refuses the load (invariant 3).
+    #[test]
+    fn digest_mismatch_refuses() {
+        let e = verify_artifact(b"weights-bytes".as_slice(), &"f".repeat(64));
+        assert!(e.is_err());
+        assert!(format!("{:?}", e.unwrap_err()).contains("mismatch"));
+    }
+}
+
+/// A loaded model awaiting its engine seat (the activation swap's
+/// payload between the loader and the AppState appliance).
+pub enum SwapPayload {
+    /// A loaded chat model.
+    Chat(LoadedChatModel),
+    /// A loaded embedding model.
+    Embed(LoadedEmbedModel),
+}
+
+impl SwapPayload {
+    /// Unwrap as a chat model.
+    pub fn into_chat(self) -> LoadedChatModel {
+        match self {
+            SwapPayload::Chat(m) => m,
+            SwapPayload::Embed(_) => panic!("swap payload family mismatch"),
+        }
+    }
+
+    /// Unwrap as an embedding model.
+    pub fn into_embed(self) -> LoadedEmbedModel {
+        match self {
+            SwapPayload::Embed(m) => m,
+            SwapPayload::Chat(_) => panic!("swap payload family mismatch"),
+        }
+    }
+}

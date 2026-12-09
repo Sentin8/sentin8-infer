@@ -1,0 +1,120 @@
+# sentin8-infer - one repo, one cargo workspace: the service binary + its
+# SDK mini-facade (SDD 3.1). The facade re-exports the client/contracts
+# crates; consumers pin this repo git tag {svc}-sdk-vX.Y.Z.
+
+[workspace]
+resolver = "2"
+members = [".", "sdk/crates/infer-client", "sdk/facade"]
+
+# SPDX-FileCopyrightText: Copyright Logically Magic Inc. <hello@logicallymagic.com>
+# SPDX-FileCopyrightText: Copyright Hamid Jahanzad <Hamid@Jahanzad.com>
+# SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Infer
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sentin8-infer"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Sentin8/sentin8-infer"
+rust-version = "1.85"
+description = "Sentin8 Sentin8:Infer - platform model runtime."
+
+[[bin]]
+name = "sentin8-infer"
+path = "src/main.rs"
+
+[lib]
+name = "sentin8_infer_server"
+path = "src/lib.rs"
+
+[dependencies]
+# THE SDK pin (RS 2.3) - the only cross-repo dependency. It carries the
+# entire shared library workspace (core/identity/tls/bus/shield/shell +
+# every infer-client/contracts SDK crate) behind the `sentin8` facade.
+sentin8 = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+# Service SDK mini-facades (SDD 3.1) - per-owner git pins
+sentin8-storage-sdk.workspace = true
+
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures-util = "0.3"
+reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots-no-provider"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "uuid", "chrono", "json", "macros"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1"
+sha2 = "0.10"
+rand = "0.9"
+thiserror = "1"
+utoipa = { version = "5", features = ["chrono", "uuid"] }
+
+# The model runtime stack (DESIGN.md §2): fully native, hardware-agnostic.
+# candle is the tensor engine (CPU baseline everywhere; accelerator
+# backends are cargo features, never a fleet requirement). The version
+# of `tokenizers` must match candle's own - a second copy would double
+# the native regex engines and break the artifact tokenizer contract.
+candle-core = { version = "0.11", default-features = false }
+candle-nn = { version = "0.11", default-features = false }
+candle-transformers = { version = "0.11", default-features = false }
+# Tokenization is metadata-driven from the artifact (no per-model code);
+# 0.23.x is the same copy candle-transformers links, keeping one version.
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+# Chat templates render from the artifact's tokenizer_config (jinja shape).
+minijinja = { version = "3", features = ["serde"] }
+# Weight artifacts arrive as .gguf files from Sentin8:Storage.
+memmap2 = "0.9"
+
+[features]
+default = []
+# Accelerator backends are OPTIONAL build features; the CPU path is the
+# baseline on every host (DESIGN.md invariant 7).
+cuda = ["candle-core/cuda"]
+metal = ["candle-core/metal"]
+mkl = ["candle-core/mkl"]
+
+[dev-dependencies]
+tokio-test = "0.4"
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+repository = "https://github.com/Sentin8/sentin8-infer"
+
+[workspace.dependencies]
+# Versions mirror the SDK workspace (sentin8-sdk/Cargo.toml) - kept in
+# sync by the owner repo's bumps.
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots-no-provider"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+utoipa = { version = "5", features = ["chrono", "uuid"] }
+async-trait = "0.1"
+
+# Shared-plane leaf crates resolve through the SDK git pin - a git-pinned
+# workspace exports every member crate under the same source (SDD §3.1;
+# the facade re-export alone is not enough for moved crates that link
+# leaf crates directly).
+sdk_git = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sentin8 = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sentin8-middleware = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sentin8-m2m = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sentin8-tls = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sentin8-infer-client = { path = "sdk/crates/infer-client" }
+sentin8-storage-sdk = { git = "https://github.com/Sentin8/sentin8-storage", tag = "storage-sdk-v1.0.1" }
+sentin8-infer-sdk = { path = "sdk/facade" }
+
+# Dependency pin discipline: every cross-repo edge rides a git-tag pin (never
+# a local path, never a [patch] shim) so the published repo builds standalone
+# on a fresh clone. Local dev-tree iteration against a sibling SDK checkout is
+# done by temporarily adding a [patch] block, which is NOT committed.
