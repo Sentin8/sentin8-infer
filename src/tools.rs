@@ -166,4 +166,48 @@ mod tests {
         let b = parse_tool_calls(&t).unwrap();
         assert_eq!(a[0].id, b[0].id);
     }
+
+    /// Different call bodies get different ids (no collision on distinct
+    /// calls).
+    #[test]
+    fn distinct_bodies_get_distinct_ids() {
+        let a = parse_tool_calls(&blk("{\"name\": \"a\", \"arguments\": {}}")).unwrap();
+        let b = parse_tool_calls(&blk("{\"name\": \"b\", \"arguments\": {}}")).unwrap();
+        assert_ne!(a[0].id, b[0].id);
+    }
+
+    /// Surrounding prose around a block is tolerated; the call parses.
+    #[test]
+    fn prose_around_block_tolerated() {
+        let t = format!(
+            "Sure, let me check.\n{}\nThat should do it.",
+            blk("{\"name\": \"f\", \"arguments\": {\"x\": 1}}")
+        );
+        let calls = parse_tool_calls(&t).unwrap();
+        assert_eq!(calls[0].function.name, "f");
+    }
+
+    /// A body missing the required `name` is not a call (fail-closed).
+    #[test]
+    fn missing_name_is_no_call() {
+        let t = blk("{\"arguments\": {\"x\": 1}}");
+        assert!(parse_tool_calls(&t).is_none());
+    }
+
+    /// Arguments that are neither an object nor a JSON string default to
+    /// an empty object (the gateway's schema check then denies it).
+    #[test]
+    fn non_object_arguments_default_to_empty_object() {
+        let t = blk("{\"name\": \"f\", \"arguments\": 42}");
+        let calls = parse_tool_calls(&t).unwrap();
+        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
+        assert_eq!(args, serde_json::json!({}));
+    }
+
+    /// block_open/block_close are the assembled hermes markers.
+    #[test]
+    fn block_markers_are_well_formed() {
+        assert_eq!(block_open(), "<tool_call>");
+        assert_eq!(block_close(), "</tool_call>");
+    }
 }

@@ -146,4 +146,17 @@ mod tests {
             assert_eq!(p.device, "cpu");
         }
     }
+
+    /// build_supports_accel() and the posture agree on a default build:
+    /// both report no backend. On an accelerated build both report true.
+    #[test]
+    fn build_support_is_consistent() {
+        let cap = build_supports_accel();
+        let (_d, p) = select();
+        assert_eq!(cap, p.build_supports_accel);
+        // A selected accelerator implies the binary carried a backend.
+        if p.accelerated {
+            assert!(p.build_supports_accel);
+        }
+    }
 }

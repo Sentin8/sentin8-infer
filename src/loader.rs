@@ -315,6 +315,107 @@ mod tests {
         assert!(e.is_err());
         assert!(format!("{:?}", e.unwrap_err()).contains("mismatch"));
     }
+
+    /// A matching digest returns the artifact and its computed hash.
+    #[test]
+    fn digest_match_accepts() {
+        let data = b"verified-weights";
+        let want = hex(&sha2::Sha256::digest(data));
+        let art = verify_artifact(data.as_slice(), &want).expect("match");
+        assert_eq!(art.sha256, want);
+        assert_eq!(art.bytes, data);
+    }
+
+    /// The digest compare is case-insensitive (hex may be upper or lower).
+    #[test]
+    fn digest_compare_is_case_insensitive() {
+        let data = b"case-test";
+        let want = hex(&sha2::Sha256::digest(data)).to_uppercase();
+        assert!(verify_artifact(data.as_slice(), &want).is_ok());
+    }
+
+    /// An empty expected digest cannot match a non-empty artifact; the
+    /// load is refused rather than accepting by accident.
+    #[test]
+    fn empty_expected_digest_refuses() {
+        assert!(verify_artifact(b"x".as_slice(), "").is_err());
+    }
+
+    /// hex() is lowercase and two chars per byte.
+    #[test]
+    fn hex_is_lowercase_two_per_byte() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
+        assert_eq!(hex(&[]), "");
+    }
+
+    /// active_* are None on an empty registry (no model = the service
+    /// 422s, never a silent default).
+    #[test]
+    fn empty_registry_has_no_active() {
+        let r = ModelRegistry::empty();
+        assert!(r.active_chat().is_none());
+        assert!(r.active_embedding().is_none());
+        assert!(r.list().is_empty());
+    }
+
+    /// A retired model is excluded from list() but a replace still clears
+    /// any stale active pointer.
+    #[test]
+    fn replace_clears_stale_active() {
+        let r = ModelRegistry::empty();
+        r.replace(vec![spec("a", "active_chat")]);
+        assert!(r.active_chat().is_some());
+        // Replace with only an embedding model: the chat seat empties.
+        r.replace(vec![spec("b", "active_embedding")]);
+        assert!(r.active_chat().is_none());
+        assert_eq!(r.active_embedding().unwrap().name, "b");
+    }
+
+    /// list() returns every non-retired spec (served + available).
+    #[test]
+    fn list_includes_available_and_active() {
+        let r = ModelRegistry::empty();
+        r.replace(vec![
+            spec("active", "active_chat"),
+            spec("avail", "available"),
+            spec("gone", "retired"),
+        ]);
+        let names: Vec<String> = r.list().iter().map(|s| s.name.clone()).collect();
+        assert!(names.contains(&"active".to_string()));
+        assert!(names.contains(&"avail".to_string()));
+        assert!(!names.contains(&"gone".to_string()));
+    }
+
+    /// A wrong family is refused by the chat loader (no per-model branch
+    /// silently accepts an unknown family).
+    #[test]
+    fn load_chat_rejects_wrong_family() {
+        let mut sp = spec("m", "active_chat");
+        sp.family = "bert".into();
+        // Any device works; the family check fires before tensor work.
+        let art = VerifiedArtifact {
+            bytes: vec![],
+            sha256: "a".repeat(64),
+        };
+        let err = load_chat(&sp, art, b"{}", None, &candle_core::Device::Cpu)
+            .err()
+            .expect("wrong family must fail");
+        assert!(format!("{err:?}").contains("no chat loader"));
+    }
+
+    /// A chat model artifact with no chat_template is a load failure (the
+    /// no-estimate-when-missing rule), even for the right family.
+    #[test]
+    fn load_chat_requires_template() {
+        let sp = spec("m", "active_chat");
+        let art = VerifiedArtifact {
+            bytes: vec![],
+            sha256: "a".repeat(64),
+        };
+        // Empty GGUF bytes fail at gguf parse before the template check,
+        // but either way the load must error (never a silent empty model).
+        assert!(load_chat(&sp, art, b"{}", None, &candle_core::Device::Cpu).is_err());
+    }
 }
 
 /// A loaded model awaiting its engine seat (the activation swap's

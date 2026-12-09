@@ -362,3 +362,64 @@ impl EmbedEngine {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A GenHandle's abort flag is shared: abort() flips the same Arc that
+    /// abort_arc() hands to the SSE drop-guard (so a client disconnect and
+    /// an explicit cancel are the same signal).
+    #[test]
+    fn gen_handle_abort_shares_the_arc() {
+        let (_tx, rx) = mpsc::channel::<GenEvent>(4);
+        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = GenHandle {
+            events: rx,
+            abort: abort.clone(),
+        };
+        let guard = handle.abort_arc();
+        assert!(!guard.load(std::sync::atomic::Ordering::Relaxed));
+        handle.abort();
+        // The guard's Arc sees the flip (same underlying atomic).
+        assert!(guard.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// abort_arc returns a distinct Arc handle to the SAME flag - cloning
+    /// the abort signal never forks it.
+    #[test]
+    fn abort_arc_is_a_shared_alias() {
+        let (_tx, rx) = mpsc::channel::<GenEvent>(4);
+        let handle = GenHandle {
+            events: rx,
+            abort: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let a = handle.abort_arc();
+        let b = handle.abort_arc();
+        a.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(b.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// GenRequest carries the exact input shape the worker consumes; a
+    /// tool-call parse is declared by a non-empty tool set upstream (the
+    /// handler sets `tool_parse`), which the request preserves verbatim.
+    #[test]
+    fn gen_request_preserves_fields() {
+        let req = GenRequest {
+            input_ids: vec![1, 2, 3],
+            eos: 2,
+            temperature: Some(0.7),
+            seed: Some(1234),
+            max_tokens: 64,
+            stops: vec!["</s>".into()],
+            tool_parse: true,
+        };
+        assert_eq!(req.input_ids, vec![1, 2, 3]);
+        assert_eq!(req.eos, 2);
+        assert_eq!(req.temperature, Some(0.7));
+        assert_eq!(req.seed, Some(1234));
+        assert_eq!(req.max_tokens, 64);
+        assert_eq!(req.stops, vec!["</s>".to_string()]);
+        assert!(req.tool_parse);
+    }
+}

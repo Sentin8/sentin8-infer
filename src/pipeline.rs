@@ -87,4 +87,74 @@ mod tests {
         )
         .is_err());
     }
+
+    /// tools[] reach the template context (a chat model with declared
+    /// tools must be able to render them into its prompt).
+    #[test]
+    fn tools_are_in_context() {
+        let src = "{% if tools %}TOOLS={{ tools|length }}{% endif %}";
+        let mut r = req(vec![ChatMessage::text("user", "hi")]);
+        r.tools = vec![
+            crate::wire::ToolDef {
+                function: serde_json::json!({"name": "a"}),
+            },
+            crate::wire::ToolDef {
+                function: serde_json::json!({"name": "b"}),
+            },
+        ];
+        let out = render_chat(src, &r).unwrap();
+        assert!(out.contains("TOOLS=2"), "got {out:?}");
+    }
+
+    /// tool_choice reaches the template context.
+    #[test]
+    fn tool_choice_is_in_context() {
+        let src = "{% if tool_choice %}CHOICE={{ tool_choice }}{% endif %}";
+        let mut r = req(vec![ChatMessage::text("user", "hi")]);
+        r.tool_choice = Some("auto".into());
+        let out = render_chat(src, &r).unwrap();
+        assert!(out.contains("CHOICE=auto"), "got {out:?}");
+    }
+
+    /// add_generation_prompt is exposed (llama-family templates branch on
+    /// it to append the assistant turn).
+    #[test]
+    fn generation_prompt_flag_is_set() {
+        let src = "{% if add_generation_prompt %}GEN{% endif %}";
+        let out = render_chat(src, &req(vec![ChatMessage::text("user", "hi")])).unwrap();
+        assert!(out.contains("GEN"), "got {out:?}");
+    }
+
+    /// A system-only prompt renders without a user turn (allowed by the
+    /// wire; some prompts are pure system instructions).
+    #[test]
+    fn system_only_renders() {
+        let src = "{% for m in messages %}{{ m.role }};{% endfor %}";
+        let out = render_chat(src, &req(vec![ChatMessage::text("system", "rules")])).unwrap();
+        assert_eq!(out, "system;");
+    }
+
+    /// Message content with template metacharacters is escaped as data,
+    /// never interpreted as template syntax (no injection).
+    #[test]
+    fn user_content_is_not_template_evaluated() {
+        let src = "{{ messages[0].content }}";
+        let out = render_chat(
+            src,
+            &req(vec![ChatMessage::text("user", "{{ 7*7 }} and {% raw %}")]),
+        )
+        .unwrap();
+        // The literal text is echoed, not evaluated to "49".
+        assert!(out.contains("{{ 7*7 }}"), "got {out:?}");
+        assert!(!out.contains("49"), "content must not be evaluated");
+    }
+
+    /// An empty message list renders an empty (but successful) prompt -
+    /// validation rejects it earlier on the real path; the renderer itself
+    /// stays total.
+    #[test]
+    fn empty_messages_render_total() {
+        let src = "{% for m in messages %}{{ m.content }}{% endfor %}done";
+        assert_eq!(render_chat(src, &req(vec![])).unwrap(), "done");
+    }
 }

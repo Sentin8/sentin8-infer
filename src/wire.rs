@@ -346,3 +346,279 @@ impl EmbeddingsRequest {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base(messages: Vec<ChatMessage>) -> ChatCompletionRequest {
+        ChatCompletionRequest {
+            model: String::new(),
+            messages,
+            temperature: None,
+            max_tokens: None,
+            seed: None,
+            stream: false,
+            stream_options: None,
+            tools: vec![],
+            tool_choice: None,
+            stop: None,
+        }
+    }
+
+    fn user() -> ChatMessage {
+        ChatMessage::text("user", "hi")
+    }
+
+    // ── ChatCompletionRequest::validate - every branch ──────────────────
+
+    #[test]
+    fn chat_valid_minimal_passes() {
+        assert!(base(vec![user()]).validate().is_ok());
+    }
+
+    #[test]
+    fn chat_empty_messages_rejected() {
+        let e = base(vec![]).validate().unwrap_err();
+        assert_eq!(e.status(), 400);
+        assert!(e.to_string().contains("empty"));
+    }
+
+    #[test]
+    fn chat_message_cap_256() {
+        // 256 messages is the boundary: allowed.
+        let ok = base(vec![user(); 256]);
+        assert!(ok.validate().is_ok());
+        // 257 rejected.
+        let too_many = base(vec![user(); 257]);
+        assert!(too_many.validate().is_err());
+    }
+
+    #[test]
+    fn chat_all_valid_roles_accepted() {
+        for role in ["system", "user", "assistant"] {
+            let r = base(vec![ChatMessage::text(role, "x")]);
+            assert!(r.validate().is_ok(), "role {role} must be valid");
+        }
+        // A tool message with a call id is valid.
+        let tool = base(vec![ChatMessage {
+            role: "tool".into(),
+            content: "r".into(),
+            tool_calls: None,
+            tool_call_id: Some("call_1".into()),
+        }]);
+        assert!(tool.validate().is_ok());
+    }
+
+    #[test]
+    fn chat_unknown_role_rejected_with_name() {
+        let r = base(vec![ChatMessage::text("wizard", "x")]);
+        let e = r.validate().unwrap_err();
+        assert!(e.to_string().contains("wizard"));
+    }
+
+    #[test]
+    fn chat_tool_without_call_id_rejected() {
+        let r = base(vec![ChatMessage {
+            role: "tool".into(),
+            content: "r".into(),
+            tool_calls: None,
+            tool_call_id: None,
+        }]);
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn chat_temperature_bounds() {
+        for (t, ok) in [
+            (0.0, true),
+            (2.0, true),
+            (1.0, true),
+            (-0.1, false),
+            (2.1, false),
+        ] {
+            let mut r = base(vec![user()]);
+            r.temperature = Some(t);
+            assert_eq!(r.validate().is_ok(), ok, "temperature {t}");
+        }
+    }
+
+    #[test]
+    fn chat_max_tokens_bounds() {
+        for (m, ok) in [(1u32, true), (8192, true), (0, false), (8193, false)] {
+            let mut r = base(vec![user()]);
+            r.max_tokens = Some(m);
+            assert_eq!(r.validate().is_ok(), ok, "max_tokens {m}");
+        }
+    }
+
+    #[test]
+    fn chat_tool_choice_enum() {
+        for (tc, ok) in [
+            ("auto", true),
+            ("none", true),
+            ("required", true),
+            ("always", false),
+            ("", false),
+        ] {
+            let mut r = base(vec![user()]);
+            r.tool_choice = Some(tc.into());
+            assert_eq!(r.validate().is_ok(), ok, "tool_choice {tc:?}");
+        }
+    }
+
+    #[test]
+    fn chat_stop_sequence_cap_four() {
+        let mut ok = base(vec![user()]);
+        ok.stop = Some(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+        assert!(ok.validate().is_ok());
+        let mut too_many = base(vec![user()]);
+        too_many.stop = Some(vec![
+            "a".into(),
+            "b".into(),
+            "c".into(),
+            "d".into(),
+            "e".into(),
+        ]);
+        assert!(too_many.validate().is_err());
+    }
+
+    #[test]
+    fn chat_seed_is_optional_and_passes() {
+        let mut r = base(vec![user()]);
+        r.seed = Some(42);
+        assert!(r.validate().is_ok());
+    }
+
+    // ── EmbeddingsRequest::validate ─────────────────────────────────────
+
+    #[test]
+    fn embed_valid_single() {
+        let r = EmbeddingsRequest {
+            model: String::new(),
+            input: vec!["hello".into()],
+        };
+        assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn embed_empty_rejected() {
+        let r = EmbeddingsRequest {
+            model: String::new(),
+            input: vec![],
+        };
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn embed_batch_cap_64() {
+        let ok = EmbeddingsRequest {
+            model: String::new(),
+            input: (0..64).map(|i| i.to_string()).collect(),
+        };
+        assert!(ok.validate().is_ok());
+        let too_many = EmbeddingsRequest {
+            model: String::new(),
+            input: (0..65).map(|i| i.to_string()).collect(),
+        };
+        assert!(too_many.validate().is_err());
+    }
+
+    // ── Wire serialization shapes (the AI plane depends on them) ────────
+
+    #[test]
+    fn wire_tool_call_serializes_openai_shape() {
+        let call = WireToolCall {
+            id: "call_1".into(),
+            kind: "function",
+            function: WireFunction {
+                name: "get_x".into(),
+                arguments: "{\"a\":1}".into(),
+            },
+        };
+        let v = serde_json::to_value(&call).unwrap();
+        assert_eq!(v["id"], "call_1");
+        assert_eq!(v["type"], "function"); // `kind` serializes as `type`
+        assert_eq!(v["function"]["name"], "get_x");
+        assert_eq!(v["function"]["arguments"], "{\"a\":1}");
+    }
+
+    #[test]
+    fn usage_is_exact_copy_type() {
+        let u = Usage {
+            prompt_tokens: 7,
+            completion_tokens: 3,
+        };
+        let v = serde_json::to_value(u).unwrap();
+        assert_eq!(v["prompt_tokens"], 7);
+        assert_eq!(v["completion_tokens"], 3);
+    }
+
+    #[test]
+    fn stream_delta_omits_empty_choices_and_null_usage() {
+        let d = ChatStreamDelta {
+            id: "id".into(),
+            object: "chat.completion.chunk",
+            model: "m".into(),
+            choices: vec![],
+            usage: None,
+        };
+        let v = serde_json::to_value(&d).unwrap();
+        assert!(v.get("choices").is_none(), "empty choices omitted");
+        assert!(v.get("usage").is_none(), "null usage omitted");
+    }
+
+    #[test]
+    fn completion_response_round_trips_through_json() {
+        let resp = ChatCompletionResponse {
+            id: "chatcmpl-1".into(),
+            object: "chat.completion",
+            model: "qwen".into(),
+            choices: vec![Choice {
+                index: 0,
+                message: ChatMessage {
+                    role: "assistant".into(),
+                    content: "hi".into(),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+                finish_reason: "stop".into(),
+            }],
+            usage: Usage {
+                prompt_tokens: 2,
+                completion_tokens: 1,
+            },
+        };
+        let j = serde_json::to_string(&resp).unwrap();
+        let back: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(back["choices"][0]["message"]["content"], "hi");
+        assert_eq!(back["usage"]["prompt_tokens"], 2);
+        assert_eq!(back["object"], "chat.completion");
+    }
+
+    #[test]
+    fn request_deserializes_from_openai_wire() {
+        // A caller's request body in the exact OpenAI shape.
+        let body = r#"{
+            "model": "qwen",
+            "messages": [{"role":"user","content":"hi"}],
+            "temperature": 0.2,
+            "max_tokens": 32,
+            "stream": true,
+            "tools": [{"type":"function","function":{"name":"f","parameters":{}}}]
+        }"#;
+        let r: ChatCompletionRequest = serde_json::from_str(body).unwrap();
+        assert_eq!(r.model, "qwen");
+        assert_eq!(r.messages.len(), 1);
+        assert_eq!(r.temperature, Some(0.2));
+        assert!(r.stream);
+        assert_eq!(r.tools.len(), 1);
+        assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn wire_error_status_mapping() {
+        assert_eq!(WireError::Bad("x".into()).status(), 400);
+        assert_eq!(WireError::Unprocessable("x".into()).status(), 422);
+    }
+}
