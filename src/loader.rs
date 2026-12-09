@@ -38,10 +38,18 @@ pub enum ChatWeights {
 
 impl ChatWeights {
     /// Run one forward step; returns logits for the next token.
-    pub fn forward(&mut self, input: &candle_core::Tensor, index_pos: usize) -> anyhow::Result<candle_core::Tensor> {
+    pub fn forward(
+        &mut self,
+        input: &candle_core::Tensor,
+        index_pos: usize,
+    ) -> anyhow::Result<candle_core::Tensor> {
         match self {
-            ChatWeights::Llama(w) => w.forward(input, index_pos).map_err(|e| anyhow!("llama forward: {e}")),
-            ChatWeights::Qwen2(w) => w.forward(input, index_pos).map_err(|e| anyhow!("qwen2 forward: {e}")),
+            ChatWeights::Llama(w) => w
+                .forward(input, index_pos)
+                .map_err(|e| anyhow!("llama forward: {e}")),
+            ChatWeights::Qwen2(w) => w
+                .forward(input, index_pos)
+                .map_err(|e| anyhow!("qwen2 forward: {e}")),
         }
     }
 }
@@ -477,6 +485,49 @@ mod tests {
         // Empty GGUF bytes fail at gguf parse before the template check,
         // but either way the load must error (never a silent empty model).
         assert!(load_chat(&sp, art, b"{}", None, &candle_core::Device::Cpu).is_err());
+    }
+
+    /// The artifact's declared eos_token wins over the guessed fallback:
+    /// a config naming "<|im_end|>" resolves THAT id, not "</s>". This is
+    /// the bug that made Qwen answers empty (generation stopped on the
+    /// first token because the guessed EOS mismatched).
+    #[test]
+    fn eos_prefers_declared_token() {
+        // Build a tokenizer with both spellings present.
+        let json = r#"{
+            "version": "1.0",
+            "truncation": null,
+            "padding": null,
+            "added_tokens": [],
+            "post_processor": null,
+            "decoder": null,
+            "normalizer": null,
+            "pre_tokenizer": null,
+            "model": {
+                "type": "WordLevel",
+                "vocab": {"a": 0, "</s>": 100, "<|im_end|>": 200, "<|end_of_text|>": 300},
+                "unk_token": "a"
+            }
+        }"#;
+        let tok = tokenizers::Tokenizer::from_bytes(json.as_bytes()).unwrap();
+        // No config -> falls back to the known order (end_of_text first).
+        let (_b, eos_fallback) = special_tokens(&tok, None).unwrap();
+        assert_eq!(eos_fallback, 300);
+        // Declared <|im_end|> wins when a config names it.
+        let cfg = serde_json::json!({"eos_token": "<|im_end|>"});
+        let (_b, eos_declared) = special_tokens(&tok, Some(&cfg)).unwrap();
+        assert_eq!(eos_declared, 200);
+    }
+
+    /// A declared eos_token naming an absent token falls back gracefully
+    /// (never a hard failure on a config quirk).
+    #[test]
+    fn eos_declared_absent_falls_back() {
+        let json = r#"{"version":"1.0","added_tokens":[],"model":{"type":"WordLevel","vocab":{"a":0,"</s>":100},"unk_token":"a"}}"#;
+        let tok = tokenizers::Tokenizer::from_bytes(json.as_bytes()).unwrap();
+        let cfg = serde_json::json!({"eos_token": "<not_present>"});
+        let (_b, eos) = special_tokens(&tok, Some(&cfg)).unwrap();
+        assert_eq!(eos, 100); // </s> fallback
     }
 }
 
