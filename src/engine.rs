@@ -199,21 +199,28 @@ fn run_generation(
     let mut text_buf = String::new();
     let mut finish_reason = "stop".to_string();
 
-    let mut input = Tensor::new(req.input_ids.as_slice(), device)?;
+    // Feed a 2-D batch of one: (1, seq). The loaders expect a batch
+    // dimension; a bare 1-D tensor is rejected by qwen2 (and ambiguous
+    // for llama).
+    let seq_len = req.input_ids.len();
+    let mut input = Tensor::new(req.input_ids.as_slice(), device)?.reshape((1, seq_len))?;
     for _step in 0..req.max_tokens {
         if abort.load(std::sync::atomic::Ordering::Relaxed) {
             finish_reason = "aborted".into();
             break;
         }
-        // The quantized llama forward: (1, seq) -> logits (vocab).
+        // The quantized forward: (1, seq) -> logits (1, seq, vocab).
         let ys = model
             .weights
             .forward(&input, index_pos)
             .map_err(|e| anyhow!("forward failed: {e}"))?;
         index_pos += input.dims()[1];
-        // Next-token logits = the last position.
-        let last = ys.dims()[1].saturating_sub(1);
-        let logits_t = ys.get(last)?.squeeze(0)?;
+        // Next-token logits = the LAST sequence position, as a (vocab)
+        // vector. ys is (1, seq, vocab): squeeze the batch, take the last
+        // step, squeeze that axis too.
+        // The quantized loaders return logits for the LAST position only,
+        // shape (1, vocab). Drop the batch axis to get (vocab).
+        let logits_t = ys.squeeze(0)?;
         let token = logits
             .sample(&logits_t)
             .map_err(|e| anyhow!("sample failed: {e}"))?;
@@ -257,10 +264,12 @@ fn run_generation(
             text_buf = decoded.clone();
             let _ = tx.try_send(GenEvent::Delta(delta));
         }
-        // Grow the input for the next forward step.
+        // Grow the input for the next forward step, keeping the (1, seq)
+        // batch shape.
         let mut next = input.flatten_all()?.to_vec1::<u32>()?;
         next.push(token);
-        input = Tensor::new(next.as_slice(), device)?;
+        let n = next.len();
+        input = Tensor::new(next.as_slice(), device)?.reshape((1, n))?;
     }
     if finish_reason == "stop" && generated.len() as u32 >= req.max_tokens {
         finish_reason = "length".into();

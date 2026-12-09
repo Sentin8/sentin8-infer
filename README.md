@@ -1,6 +1,9 @@
 <!-- markdownlint-disable MD041 -->
 
-# Sentin8:Infer - Platform Model Runtime
+# Design Doc: Sentin8:Infer - Platform Model Runtime
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../LICENSE)
+[![Docs](https://img.shields.io/badge/docs/read-3aa757.svg)](https://sentin8.dev/docs/services/infer)
+[![Website](https://img.shields.io/badge/website-sentin8.dev-1a73e8.svg)](https://sentin8.dev)
 
 ## 1. Summary
 
@@ -170,3 +173,8 @@ fallback chain semantics for free (an env can route primary to
 - Continuous batching across concurrent requests (the bounded-slot
   model admits; batching policy is a registry-level knob the engine
   may adopt without changing the wire contract).
+
+---
+
+**Architecture & Design:** sentin8:infer and its underlying concepts were
+designed by [Hamid Jahanzad](https://www.linkedin.com/in/hamidjahanzad/).

@@ -40,3 +40,18 @@ native runtime is simply the provider that lives in the fleet.
   pair; tenant routing stays in the AI plane).
 - Training or fine-tuning (inference only; adapter loading is a
   deferred surface).
+
+## API surface
+
+| Endpoint | Method | Gate |
+|---|---|---|
+| `/v1/health` | GET | none (captain probe) |
+| `/v1/chat/completions` | POST | Shield `sentin8:infer:chat:write` |
+| `/v1/embeddings` | POST | Shield `sentin8:infer:embeddings:write` |
+| `/v1/models` | GET | Shield `sentin8:infer:model:read` |
+| `/v1/admin/ui/{page}` | GET | env-admin + page scope |
+| `/v1/admin/models` | POST/PUT/DELETE | Shield `sentin8:infer:model:write` |
+
+Chat rides the OpenAI chat-completions wire (buffered or streamed, with
+native tool calls and a terminal exact-usage frame); embeddings return
+vectors in input order.

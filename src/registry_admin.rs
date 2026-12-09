@@ -164,18 +164,12 @@ async fn fetch_artifacts(
     Ok((weights, tokenizer, config))
 }
 
-/// The platform env id (cached at boot; the registry is platform-scoped
-/// so emissions and artifact fetches stamp this env).
-pub async fn platform_env(pool: &sqlx::PgPool) -> Result<Uuid> {
-    let id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT e.id FROM sys.environments e \
-           JOIN sys.organizations o ON o.id = e.org_id \
-          WHERE o.slug = 'sys' AND e.slug = 'ops' LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| anyhow!("platform env resolve failed: {e}"))?;
-    id.ok_or_else(|| anyhow!("platform sys/ops env not found"))
+/// The platform env id: the well-known `sys/ops` constant from the SDK
+/// config crate (no `sys` cross-schema grant is needed - the platform env
+/// id is a fixed identity, not a lookup). The registry is platform-scoped,
+/// so outbox emissions and artifact fetches stamp this env.
+pub async fn platform_env(_pool: &sqlx::PgPool) -> Result<Uuid> {
+    Ok(sentin8::config::SYSTEM_ENV_ID)
 }
 
 /// The activation swap (DESIGN.md §3): transition the DB pair, drain the

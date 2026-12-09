@@ -25,10 +25,32 @@ use sha2::{Digest, Sha256};
 
 use crate::wire::ModelSpec;
 
+/// The quantized chat weights, one variant per supported GGUF family.
+/// Each exposes the same `forward(&mut self, &Tensor, usize)` shape, so the
+/// generation loop is family-agnostic (DESIGN.md §2: a family is a loader
+/// key plus the artifact's namespaces, never a per-model branch upstream).
+pub enum ChatWeights {
+    /// llama-architecture (llama, mistral, ...): `llama.*` metadata.
+    Llama(candle_transformers::models::quantized_llama::ModelWeights),
+    /// Qwen2-architecture (qwen2, qwen2.5): `qwen2.*` metadata.
+    Qwen2(candle_transformers::models::quantized_qwen2::ModelWeights),
+}
+
+impl ChatWeights {
+    /// Run one forward step; returns logits for the next token.
+    pub fn forward(&mut self, input: &candle_core::Tensor, index_pos: usize) -> anyhow::Result<candle_core::Tensor> {
+        match self {
+            ChatWeights::Llama(w) => w.forward(input, index_pos).map_err(|e| anyhow!("llama forward: {e}")),
+            ChatWeights::Qwen2(w) => w.forward(input, index_pos).map_err(|e| anyhow!("qwen2 forward: {e}")),
+        }
+    }
+}
+
 /// A fully loaded chat model: quantized weights + tokenizer + template.
 pub struct LoadedChatModel {
-    /// The quantized llama-architecture weights.
-    pub weights: candle_transformers::models::quantized_llama::ModelWeights,
+    /// The quantized weights, dispatched by family (llama vs qwen2 share
+    /// the forward shape but read different GGUF metadata namespaces).
+    pub weights: ChatWeights,
     /// The artifact's tokenizer (tokenizer.json).
     pub tokenizer: tokenizers::Tokenizer,
     /// The chat template (tokenizer_config.json's `chat_template`).
@@ -107,32 +129,57 @@ pub fn load_chat(
     tokenizer_config: Option<&[u8]>,
     device: &candle_core::Device,
 ) -> Result<LoadedChatModel> {
-    if spec.family != "llama" {
+    // Family dispatch (DESIGN.md §2): the loader key selects the GGUF
+    // metadata namespace. llama and qwen2 share the from_gguf/forward
+    // shape but read `llama.*` vs `qwen2.*` keys - an unknown family is a
+    // load failure, never a silent wrong-namespace parse. The check runs
+    // before any parsing so a wrong family fails cheaply and with the
+    // family named, whatever bytes the artifact carries.
+    if !matches!(spec.family.as_str(), "llama" | "qwen2") {
         return Err(anyhow!(
-            "family '{}' has no chat loader (supported: llama)",
+            "family '{}' has no chat loader (supported: llama, qwen2)",
             spec.family
         ));
     }
     let mut cursor = std::io::Cursor::new(&weights_artifact.bytes);
     let content = candle_core::quantized::gguf_file::Content::read(&mut cursor)
         .map_err(|e| anyhow!("gguf parse failed: {e}"))?;
-    let weights = candle_transformers::models::quantized_llama::ModelWeights::from_gguf(
-        content,
-        &mut cursor,
-        device,
-    )
-    .map_err(|e| anyhow!("quantized weights load failed: {e}"))?;
+    let weights = match spec.family.as_str() {
+        "llama" => ChatWeights::Llama(
+            candle_transformers::models::quantized_llama::ModelWeights::from_gguf(
+                content,
+                &mut cursor,
+                device,
+            )
+            .map_err(|e| anyhow!("llama weights load failed: {e}"))?,
+        ),
+        "qwen2" => ChatWeights::Qwen2(
+            candle_transformers::models::quantized_qwen2::ModelWeights::from_gguf(
+                content,
+                &mut cursor,
+                device,
+            )
+            .map_err(|e| anyhow!("qwen2 weights load failed: {e}"))?,
+        ),
+        other => {
+            unreachable!("family '{other}' passed the chat-loader guard")
+        }
+    };
 
-    // Tokenizer + special tokens from the artifact's files.
+    // Tokenizer + special tokens from the artifact's files. The
+    // tokenizer_config is parsed once and reused for both the EOS/BOS
+    // declaration and the chat template.
     let tokenizer = tokenizers::Tokenizer::from_bytes(tokenizer_json)
         .map_err(|e| anyhow!("tokenizer parse failed: {e}"))?;
-    let (bos, eos) = special_tokens(&tokenizer)?;
+    let config_json: Option<serde_json::Value> =
+        tokenizer_config.and_then(|b| serde_json::from_slice(b).ok());
+    let (bos, eos) = special_tokens(&tokenizer, config_json.as_ref())?;
 
     // Chat template: the tokenizer_config's `chat_template` member. A
     // missing template on a chat model is a load failure (invariant 9 -
     // no estimate-when-missing fallback).
-    let template_source = tokenizer_config
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+    let template_source = config_json
+        .as_ref()
         .and_then(|v| {
             v.get("chat_template")
                 .and_then(|t| t.as_str())
@@ -191,15 +238,30 @@ pub fn load_embed(
 }
 
 /// Resolve BOS/EOS from the artifact tokenizer's vocab.
-fn special_tokens(tokenizer: &tokenizers::Tokenizer) -> Result<(Option<u32>, u32)> {
-    let bos = tokenizer
-        .token_to_id("<|begin_of_text|>")
-        .or_else(|| tokenizer.token_to_id("<s>"))
-        .or_else(|| tokenizer.token_to_id("<|startoftext|>"));
-    let eos = tokenizer
-        .token_to_id("<|end_of_text|>")
+/// Resolve BOS/EOS from the ARTIFACT's declared tokens (tokenizer_config
+/// `eos_token`/`bos_token`), falling back to well-known spellings. The
+/// declared token is authoritative: Qwen2.5-Instruct terminates on
+/// `<|im_end|>`, not `</s>`, and guessing wrong makes generation stop on
+/// the first token (an empty answer).
+fn special_tokens(
+    tokenizer: &tokenizers::Tokenizer,
+    config: Option<&serde_json::Value>,
+) -> Result<(Option<u32>, u32)> {
+    let declared = |k: &str| -> Option<u32> {
+        config
+            .and_then(|c| c.get(k))
+            .and_then(|v| v.as_str())
+            .and_then(|s| tokenizer.token_to_id(s))
+    };
+    let eos = declared("eos_token")
+        .or_else(|| tokenizer.token_to_id("<|end_of_text|>"))
+        .or_else(|| tokenizer.token_to_id("<|im_end|>"))
         .or_else(|| tokenizer.token_to_id("</s>"))
         .ok_or_else(|| anyhow!("tokenizer carries no EOS token"))?;
+    let bos = declared("bos_token")
+        .or_else(|| tokenizer.token_to_id("<|begin_of_text|>"))
+        .or_else(|| tokenizer.token_to_id("<s>"))
+        .or_else(|| tokenizer.token_to_id("<|startoftext|>"));
     Ok((bos, eos))
 }
 

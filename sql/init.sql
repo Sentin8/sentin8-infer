@@ -19,7 +19,7 @@ CREATE SCHEMA IF NOT EXISTS infer;
 CREATE TABLE IF NOT EXISTS infer.models (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name            TEXT NOT NULL UNIQUE,                -- served name (the `model` on the wire)
-    family          TEXT NOT NULL CHECK (family IN ('llama', 'bert')),  -- loader key (DESIGN.md §2, metadata-driven)
+    family          TEXT NOT NULL CHECK (family IN ('llama', 'qwen2', 'bert')),  -- loader key (DESIGN.md §2, metadata-driven)
     quantization    TEXT NOT NULL DEFAULT 'q8_0' CHECK (quantization IN ('q4_0','q4_1','q4_k','q5_0','q5_1','q5_k','q6_k','q8_0','f16','f32')),
     context_length  INTEGER NOT NULL CHECK (context_length > 0),
     embedding_dims  INTEGER CHECK (embedding_dims IS NULL OR embedding_dims > 0),  -- set for embedding models only
