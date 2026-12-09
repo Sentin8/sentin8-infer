@@ -169,10 +169,7 @@ impl ChatEngine {
                 }
             })
             .map_err(|e| anyhow!("generation thread spawn failed: {e}"))?;
-        Ok(GenHandle {
-            events: rx,
-            abort,
-        })
+        Ok(GenHandle { events: rx, abort })
     }
 }
 

@@ -33,10 +33,10 @@ pub mod registration;
 pub mod registry_admin;
 /// Axum router and server.
 pub mod server;
-/// The wire DTOs and validation.
-pub mod wire;
 /// Tool-call parsing (hermes blocks -> OpenAI wire shape).
 pub mod tools;
+/// The wire DTOs and validation.
+pub mod wire;
 
 // The utoipa dump for registration::print - mirrored from main.rs; the
 // lib crate compiles registration::print too.

@@ -25,7 +25,9 @@ fn row_to_spec(row: &sqlx::postgres::PgRow) -> ModelSpec {
         family: row.get("family"),
         quantization: row.get("quantization"),
         context_length: row.get::<i32, _>("context_length") as usize,
-        embedding_dims: row.get::<Option<i32>, _>("embedding_dims").map(|d| d as usize),
+        embedding_dims: row
+            .get::<Option<i32>, _>("embedding_dims")
+            .map(|d| d as usize),
         storage_ref: row.get("storage_ref"),
         tokenizer_ref: row.get("tokenizer_ref"),
         config_ref: row.get("config_ref"),
@@ -67,7 +69,12 @@ pub async fn by_name(pool: &sqlx::PgPool, name: &str) -> Result<Option<ModelSpec
 /// The boot loader: fetch artifacts from Storage, verify digests, load
 /// the active pair, and build the engines. A missing active row is a
 /// soft boot (the service serves /v1/health and admin; inference 422s).
-pub async fn boot_load(state: &AppState) -> Result<(Option<crate::engine::ChatEngine>, Option<crate::engine::EmbedEngine>)> {
+pub async fn boot_load(
+    state: &AppState,
+) -> Result<(
+    Option<crate::engine::ChatEngine>,
+    Option<crate::engine::EmbedEngine>,
+)> {
     let specs = load_all(&state.pool).await?;
     let chat_spec = specs.iter().find(|s| s.status == "active_chat").cloned();
     let embed_spec = specs
@@ -212,11 +219,13 @@ pub async fn swap(state: AppState, name: String) -> Result<(), (StatusCode, Stri
         .begin()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sqlx::query("UPDATE infer.models SET status = 'available', updated_at = now() WHERE status = $1")
-        .bind(seat)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sqlx::query(
+        "UPDATE infer.models SET status = 'available', updated_at = now() WHERE status = $1",
+    )
+    .bind(seat)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     sqlx::query("UPDATE infer.models SET status = $1, updated_at = now() WHERE id = $2")
         .bind(seat)
         .bind(spec.id)
@@ -240,7 +249,12 @@ pub async fn swap(state: AppState, name: String) -> Result<(), (StatusCode, Stri
         &payload,
     )
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("event emit failed: {e}")))?;
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("event emit failed: {e}"),
+        )
+    })?;
     tx.commit()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

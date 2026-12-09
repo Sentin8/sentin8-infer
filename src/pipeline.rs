@@ -81,6 +81,10 @@ mod tests {
     /// passthrough (the fail-closed rule).
     #[test]
     fn malformed_template_fails() {
-        assert!(render_chat("{% for m in messages", &req(vec![ChatMessage::text("user", "hi")])).is_err());
+        assert!(render_chat(
+            "{% for m in messages",
+            &req(vec![ChatMessage::text("user", "hi")])
+        )
+        .is_err());
     }
 }

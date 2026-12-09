@@ -308,14 +308,14 @@ impl ChatCompletionRequest {
         }
         if let Some(t) = self.temperature {
             if !(0.0..=2.0).contains(&t) {
-                return Err(WireError::Bad("temperature must be within [0.0, 2.0]".into()));
+                return Err(WireError::Bad(
+                    "temperature must be within [0.0, 2.0]".into(),
+                ));
             }
         }
         if let Some(mt) = self.max_tokens {
             if mt == 0 || mt > 8192 {
-                return Err(WireError::Bad(
-                    "max_tokens must be within [1, 8192]".into(),
-                ));
+                return Err(WireError::Bad("max_tokens must be within [1, 8192]".into()));
             }
         }
         if let Some(tc) = self.tool_choice.as_deref() {

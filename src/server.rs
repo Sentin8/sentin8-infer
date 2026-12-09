@@ -113,10 +113,7 @@ pub fn routes(
 ) -> axum::Router<crate::handlers::AppState> {
     router
         .route("/v1/health", get(handlers::health))
-        .route(
-            "/v1/chat/completions",
-            post(handlers::chat_completions),
-        )
+        .route("/v1/chat/completions", post(handlers::chat_completions))
         .route("/v1/embeddings", post(handlers::embeddings))
         .route("/v1/models", get(handlers::list_models))
         // ── Admin (SDUI) ──────────────────────────────────────────────────

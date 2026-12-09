@@ -112,7 +112,11 @@ fn template_renders_roles_in_order() {
 #[test]
 fn tool_calls_parse_to_openai_wire_shape() {
     let body = r#"{"name": "get_balance", "arguments": {"account": "A1"}}"#;
-    let text = format!("intro\n{}{body}{}", tools::block_open(), tools::block_close());
+    let text = format!(
+        "intro\n{}{body}{}",
+        tools::block_open(),
+        tools::block_close()
+    );
     let calls = tools::parse_tool_calls(&text).expect("parses");
     assert_eq!(calls[0].function.name, "get_balance");
     let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
@@ -128,10 +132,8 @@ fn incomplete_tool_block_waits() {
 
 #[test]
 fn digest_verification_refuses_mismatch() {
-    let e = sentin8_infer_server::loader::verify_artifact(
-        b"some-weights".as_slice(),
-        &"0".repeat(64),
-    );
+    let e =
+        sentin8_infer_server::loader::verify_artifact(b"some-weights".as_slice(), &"0".repeat(64));
     assert!(e.is_err());
 }
 
@@ -153,7 +155,10 @@ fn registry_snapshot_enforces_active_pair() {
         status: status.into(),
     };
     let r = ModelRegistry::empty();
-    r.replace(vec![mk("chat", "active_chat"), mk("emb", "active_embedding")]);
+    r.replace(vec![
+        mk("chat", "active_chat"),
+        mk("emb", "active_embedding"),
+    ]);
     assert_eq!(r.active_chat().unwrap().name, "chat");
     assert_eq!(r.active_embedding().unwrap().name, "emb");
     // The swap replaces the pair atomically.

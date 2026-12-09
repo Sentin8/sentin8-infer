@@ -121,7 +121,10 @@ mod tests {
         assert!(matches!(d, Device::Cpu));
         assert_eq!(p.device, "cpu");
         assert!(!p.accelerated);
-        assert!(!p.build_supports_accel, "a default build compiles no backend");
+        assert!(
+            !p.build_supports_accel,
+            "a default build compiles no backend"
+        );
         assert_eq!(build_supports_accel(), p.build_supports_accel);
     }
 
@@ -133,7 +136,10 @@ mod tests {
     #[test]
     fn accelerated_build_reports_capability() {
         let (_d, p) = select();
-        assert!(p.build_supports_accel, "an accelerated build reports its backend");
+        assert!(
+            p.build_supports_accel,
+            "an accelerated build reports its backend"
+        );
         if p.accelerated {
             assert_ne!(p.device, "cpu");
         } else {

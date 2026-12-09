@@ -71,9 +71,7 @@ pub fn verify_artifact<R: Read>(mut reader: R, expected: &str) -> Result<Verifie
     let mut buf = vec![0u8; 1024 * 1024];
     let mut total = Vec::new();
     loop {
-        let n = reader
-            .read(&mut buf)
-            .context("artifact read failed")?;
+        let n = reader.read(&mut buf).context("artifact read failed")?;
         if n == 0 {
             break;
         }
@@ -135,7 +133,11 @@ pub fn load_chat(
     // no estimate-when-missing fallback).
     let template_source = tokenizer_config
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-        .and_then(|v| v.get("chat_template").and_then(|t| t.as_str()).map(str::to_string))
+        .and_then(|v| {
+            v.get("chat_template")
+                .and_then(|t| t.as_str())
+                .map(str::to_string)
+        })
         .ok_or_else(|| anyhow!("chat model artifact carries no chat_template"))?;
     let template = minijinja::Environment::new();
     let _ = template_source.clone();

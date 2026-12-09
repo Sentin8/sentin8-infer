@@ -72,8 +72,9 @@ fn parse_one(body: &str) -> Option<WireToolCall> {
     let arguments = match v.get("arguments") {
         Some(serde_json::Value::Object(m)) => serde_json::Value::Object(m.clone()),
         // Some templates wrap arguments as a JSON *string* - decode it.
-        Some(serde_json::Value::String(s)) => serde_json::from_str(s)
-            .unwrap_or(serde_json::Value::Object(Default::default())),
+        Some(serde_json::Value::String(s)) => {
+            serde_json::from_str(s).unwrap_or(serde_json::Value::Object(Default::default()))
+        }
         _ => serde_json::Value::Object(Default::default()),
     };
     use sha2::Digest;
@@ -109,8 +110,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].function.name, "get_balance");
         assert_eq!(calls[0].kind, "function");
-        let args: serde_json::Value =
-            serde_json::from_str(&calls[0].function.arguments).unwrap();
+        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
         assert_eq!(args["account"], "A1");
     }
 
@@ -154,8 +154,7 @@ mod tests {
     fn string_wrapped_arguments_decode() {
         let t = blk("{\"name\": \"t\", \"arguments\": \"{\\\"k\\\": 1}\"}");
         let calls = parse_tool_calls(&t).unwrap();
-        let args: serde_json::Value =
-            serde_json::from_str(&calls[0].function.arguments).unwrap();
+        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
         assert_eq!(args["k"], 1);
     }
 

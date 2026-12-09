@@ -68,8 +68,7 @@ impl InferConfig {
                 .unwrap_or_else(|_| cfg.sentin8_auth_jwks_url()),
             sentin8_storage_url: env::var("SENTIN8_STORAGE_URL")
                 .unwrap_or_else(|_| cfg.sentin8_storage_url()),
-            sentin8_bus_url: env::var("SENTIN8_BUS_URL")
-                .unwrap_or_else(|_| cfg.sentin8_bus_url()),
+            sentin8_bus_url: env::var("SENTIN8_BUS_URL").unwrap_or_else(|_| cfg.sentin8_bus_url()),
             stream_family: env::var("SENTIN8_INFER_STREAM_FAMILY").unwrap_or("infer".into()),
             max_chat_slots: env::var("SENTIN8_INFER_MAX_CHAT_SLOTS")
                 .unwrap_or("4".into())

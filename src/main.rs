@@ -34,9 +34,9 @@ mod registry_admin;
 #[allow(dead_code)]
 mod server;
 #[allow(dead_code)]
-mod wire;
-#[allow(dead_code)]
 mod tools;
+#[allow(dead_code)]
+mod wire;
 
 // The utoipa dump as a fn pointer for registration.rs.
 #[cfg_attr(test, allow(dead_code))]

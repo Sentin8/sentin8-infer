@@ -22,13 +22,13 @@ fn sse_json<T: serde::Serialize>(payload: T) -> Event {
         .json_data(payload)
         .unwrap_or_else(|_| Event::default().comment("serialization failed"))
 }
-use axum::Json;
 use axum::response::IntoResponse;
+use axum::Json;
 use futures_util::stream::StreamExt;
 use serde::Deserialize;
 use tokio_stream::wrappers::ReceiverStream;
-use uuid::Uuid;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use crate::auth;
 use crate::engine::{ChatEngine, EmbedEngine, GenEvent, GenRequest};
@@ -248,7 +248,12 @@ pub async fn chat_completions(
     let encoded = front
         .tokenizer
         .encode(prompt.as_str(), false)
-        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("tokenize failed: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("tokenize failed: {e}"),
+            )
+        })?;
     let input_ids = encoded.get_ids().to_vec();
     if input_ids.len() > state.config.max_input_tokens {
         return Err((
@@ -287,15 +292,10 @@ pub async fn chat_completions(
         Err(e) if e.to_string().contains("admission refused") => {
             // The honest overload answer (DESIGN.md §5): 429 + Retry-After
             // - a typed response (the error channel carries no headers).
-            let mut resp = (
-                StatusCode::TOO_MANY_REQUESTS,
-                "all generation slots busy",
-            )
-                .into_response();
-            resp.headers_mut().insert(
-                "retry-after",
-                axum::http::HeaderValue::from_static("1"),
-            );
+            let mut resp =
+                (StatusCode::TOO_MANY_REQUESTS, "all generation slots busy").into_response();
+            resp.headers_mut()
+                .insert("retry-after", axum::http::HeaderValue::from_static("1"));
             return Ok(resp);
         }
         Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
@@ -405,9 +405,11 @@ pub async fn chat_completions(
                         // SSE has no error frame: emit an error event then
                         // DONE; the AI plane reads the abort.
                         let _ = tx
-                            .send(Event::default().event("error").data(
-                                serde_json::json!({ "message": msg }).to_string(),
-                            ))
+                            .send(
+                                Event::default()
+                                    .event("error")
+                                    .data(serde_json::json!({ "message": msg }).to_string()),
+                            )
                             .await;
                         break;
                     }
@@ -587,9 +589,12 @@ pub async fn embeddings(
     let tok = engine.tokenizer();
     let mut inputs = Vec::with_capacity(req.input.len());
     for text in &req.input {
-        let e = tok
-            .encode(text.as_str(), true)
-            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("tokenize failed: {e}")))?;
+        let e = tok.encode(text.as_str(), true).map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("tokenize failed: {e}"),
+            )
+        })?;
         let ids = e.get_ids().to_vec();
         if ids.len() > engine.max_positions() {
             return Err((
