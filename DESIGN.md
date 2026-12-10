@@ -3,10 +3,10 @@
 ## 1. Scope & Context
 
 Sentin8:Infer owns the platform's model runtime: loading and serving
-operator-enrolled model weights in-process, chat generation
-(buffered + streamed), embeddings, token accounting, and the model
-registry that governs which pair (chat + embedding) is active on the
-fleet.
+operator-enrolled model weights in-process, AI inference (text
+generation, buffered and streamed), embeddings, token accounting, and the
+model registry that governs which pair (generation + embedding) is active
+on the fleet.
 
 - **Owns** (schema `infer`, database `sentin8`): `models` (the
   registry), `outbox` (DBX), `audit_journal` (DBX); the stream family
@@ -37,7 +37,7 @@ graph TD
     OP["Operator<br/>(model enrollment)"]
     VERT["Vertical apps<br/>(user tokens via BFF)"]
 
-    VERT -- "chat / embeddings / agent turns<br/>(AI applies policy first)" --> AI
+    VERT -- "generation / embeddings / agent turns<br/>(AI applies policy first)" --> AI
     AI -- "M2M cert-bound<br/>POST /v1/chat/completions, /v1/embeddings" --> INFER
     OP -- "Dash admin SDUI<br/>model registry pages" --> INFER
     INFER -- "fetch weight artifact (sha256-verified)" --> ST
@@ -53,11 +53,11 @@ graph TD
     subgraph INFER["sentin8:infer (one binary)"]
         subgraph api["API layer"]
             R["routes()<br/>Shell-mounted router"]
-            WIRE["wire DTOs + validation<br/>chat.rs / embeddings.rs"]
+            WIRE["wire DTOs + validation<br/>wire.rs / embeddings DTOs"]
         end
         subgraph domain["Domain"]
             REG["registry.rs<br/>ModelRegistry snapshot"]
-            PIPE["chat_pipeline.rs<br/>template render, tool-call parse"]
+            PIPE["pipeline.rs<br/>prompt template render, tool-call parse"]
             EPIPE["embed_pipeline.rs<br/>batch, normalize"]
         end
         subgraph engine["Engine"]
@@ -83,7 +83,7 @@ graph TD
 
 Boot order: connect pool (capped, `sentin8_config::pg_pool`) -> apply
 `sql/init.sql` -> boot-load the registry snapshot -> load the active
-chat + embedding models (weights resident for the process lifetime)
+generation + embedding models (weights resident for the process lifetime)
 -> select the device -> serve.
 
 - **Device selection is boot-time and honest.** The engine asks the
@@ -138,7 +138,7 @@ chat + embedding models (weights resident for the process lifetime)
   link-search naming, not the generated code.
 - **Model families are metadata-driven.** A registry row carries the
   family; the loader maps family to a tensor-layout loader plus the
-  artifact's own tokenizer and chat template files. A new supported
+  artifact's own tokenizer and prompt template files. A new supported
   family is a loader registration plus a registry row - never a
   per-model branch in a handler, and an unknown family fails the load
   with a reason.
@@ -148,7 +148,7 @@ chat + embedding models (weights resident for the process lifetime)
   in-flight generations before swapping the pointer - a swap never
   kills a live request.
 
-### Request lifecycle: chat completion (the 8-step pipeline)
+### Request lifecycle: generation (the 8-step pipeline)
 
 ```mermaid
 sequenceDiagram
@@ -156,14 +156,14 @@ sequenceDiagram
     participant AI as Sentin8:AI (M2M)
     participant W as wire layer
     participant SH as Shield
-    participant P as chat pipeline
+    participant P as generation pipeline
     participant E as engine queue
     participant WK as model worker
     W->>W: extract bearer, verify (issuer/sig/exp/aud/token_tp)
     W->>W: resolve tenant from claims (reject unresolvable)
     W->>SH: authorize sentin8:infer:chat:write (live roles)
     W->>W: set RLS context on this connection
-    W->>P: render chat template + tokenize (input cap check)
+    W->>P: render prompt template + tokenize (input cap check)
     P->>E: admit (slot free?) else 429 + Retry-After
     E->>WK: generate loop: sample -> detokenize -> delta
     loop stream mode
@@ -194,7 +194,7 @@ erDiagram
         text family "loader key"
         text quantization "q4_k_m|q5_k_m|q8_0|f16"
         int context_length
-        int embedding_dims "null for chat models"
+        int embedding_dims "null for generation models"
         text storage_ref "Sentin8:Storage object"
         text sha256 "artifact digest"
         text status "active_chat|active_embedding|available|retired"
@@ -340,7 +340,7 @@ flowchart TD
     EVFAIL["outbox relay down"] --> RETRY["retry with backoff (existing DBX relay), event lands when Bus returns"]
 ```
 
-- **A failed model load fails the boot** (no active chat model means
+- **A failed model load fails the boot** (no active generation model means
   the service must not serve): the process exits with the model name
   and expected digest - captain restarts with backoff, the fleet
   stays honest rather than serving 500s.
@@ -358,7 +358,7 @@ graph LR
     subgraph tasks["tokio task layout"]
         HTTP["axum workers (Shell)"]
         Q["SlotQueue<br/>bounded semaphore, admits or 429s"]
-        W1["model worker (chat)"]
+        W1["model worker (generation)"]
         W2["model worker (embeddings)"]
         RELAY["outbox relay loop"]
         MBUS["MemBus listener<br/>(registry snapshot refresh)"]

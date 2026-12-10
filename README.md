@@ -7,12 +7,12 @@
 
 ## 1. Summary
 
-Sentin8:Infer is the platform's in-process model runtime: it serves
-chat completions and embeddings from model weights the operator
-enrolls, entirely inside the fleet - no external AI provider, no
-third-party API, no data leaving the deployment. Model calls arrive
-over the same OpenAI-compatible wire shape the AI plane already
-speaks, so every existing consumer works unchanged.
+Sentin8:Infer is the platform's in-process model runtime: it performs
+AI inference - text generation and embeddings - against model weights the
+operator enrolls, entirely inside the fleet. No external AI provider, no
+third-party API, no data leaving the deployment. Model calls arrive over
+the same OpenAI-compatible wire shape the AI plane already speaks, so
+every existing consumer works unchanged.
 
 ## 2. Motivation
 
@@ -45,11 +45,11 @@ graph TD
 
     subgraph INFER["sentin8:infer"]
         WIRE["wire layer<br/>OpenAI-compatible DTOs,<br/>validation, error taxonomy"]
-        CHAT["chat pipeline<br/>chat template, tool-call parsing,<br/>streaming deltas"]
+        GEN["generation pipeline<br/>prompt template, tool-call parsing,<br/>streaming deltas"]
         EMB2["embedding pipeline<br/>batched, normalized vectors"]
         ENG["generation engine<br/>tokenizer, sampler, bounded queue,<br/>per-model worker"]
         DEV["device layer<br/>auto-detected at boot,<br/>CPU baseline everywhere"]
-        REG["model registry<br/>llm.models"]
+        REG["model registry<br/>infer.models"]
     end
 
     subgraph platform
@@ -61,9 +61,9 @@ graph TD
 
     AI -- "M2M cert-bound<br/>POST /v1/chat/completions" --> WIRE
     BFF -- "delegated user token<br/>admin SDUI" --> WIRE
-    WIRE --> CHAT
+    WIRE --> GEN
     WIRE --> EMB2
-    CHAT --> ENG
+    GEN --> ENG
     EMB2 --> ENG
     ENG --> DEV
     REG -- "storage_ref + sha256" --> ST
@@ -73,7 +73,7 @@ graph TD
 
 The service is deliberately thin above the engine: the wire layer
 validates, the pipeline layers normalize, and the engine owns
-generation. Model families are metadata-driven (tokenizer, chat
+generation. Model families are metadata-driven (tokenizer, prompt
 template, tensor layout from the artifact), so adding a supported
 family is a registry row and a loader, never a per-model branch in a
 handler.
@@ -94,8 +94,8 @@ fallback chain semantics for free (an env can route primary to
 - **`ModelRegistry`** - the in-memory snapshot of `infer.models`:
   name, family, quantization, context window, embedding dims, storage
   reference, sha256, status. Boot-loaded, invalidated by the model
-  events; the active chat model and active embedding model are the
-  fleet-global pair the operator pins.
+  events; the active generation model and active embedding model are
+  the fleet-global pair the operator pins.
 - **`Engine`** - the generation engine behind a bounded queue: a
   request admits only when a slot is free (else 429 with
   `Retry-After`), a worker per loaded model drives token-by-token

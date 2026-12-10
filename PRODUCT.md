@@ -2,9 +2,9 @@
 
 ## What it is
 
-The platform's model runtime: a service that serves chat
-completions and embeddings from operator-enrolled model weights,
-in-process, entirely inside the deployment.
+The platform's model runtime: a service that performs AI inference -
+text generation and embeddings - against operator-enrolled model
+weights, in-process, entirely inside the deployment.
 
 ## What it replaces
 
@@ -52,6 +52,6 @@ native runtime is simply the provider that lives in the fleet.
 | `/v1/admin/ui/{page}` | GET | env-admin + page scope |
 | `/v1/admin/models` | POST/PUT/DELETE | Shield `sentin8:infer:model:write` |
 
-Chat rides the OpenAI chat-completions wire (buffered or streamed, with
-native tool calls and a terminal exact-usage frame); embeddings return
-vectors in input order.
+The generation endpoint rides the OpenAI chat-completions wire (buffered
+or streamed, with native tool calls and a terminal exact-usage frame);
+the embeddings endpoint returns vectors in input order.
