@@ -32,7 +32,7 @@ path = "src/lib.rs"
 # THE SDK pin (RS 2.3) - the only cross-repo dependency. It carries the
 # entire shared library workspace (core/identity/tls/bus/shield/shell +
 # every infer-client/contracts SDK crate) behind the `sentin8` facade.
-sentin8 = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sentin8 = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.9" }
 # Service SDK mini-facades (SDD 3.1) - per-owner git pins
 sentin8-storage-sdk.workspace = true
 
@@ -66,7 +66,9 @@ candle-transformers = { version = "0.11", default-features = false }
 # 0.23.x is the same copy candle-transformers links, keeping one version.
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 # Chat templates render from the artifact's tokenizer_config (jinja shape).
-minijinja = { version = "3", features = ["serde"] }
+# The `json` feature supplies the `tojson` filter that the tool-calling
+# templates use to encode the declared tools and arguments.
+minijinja = { version = "3", features = ["serde", "json"] }
 # Weight artifacts arrive as .gguf files from Sentin8:Storage.
 memmap2 = "0.9"
 
@@ -105,11 +107,11 @@ async-trait = "0.1"
 # workspace exports every member crate under the same source (SDD §3.1;
 # the facade re-export alone is not enough for moved crates that link
 # leaf crates directly).
-sdk_git = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
-sentin8 = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
-sentin8-middleware = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
-sentin8-m2m = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
-sentin8-tls = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.5" }
+sdk_git = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.9" }
+sentin8 = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.9" }
+sentin8-middleware = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.9" }
+sentin8-m2m = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.9" }
+sentin8-tls = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.1.9" }
 sentin8-infer-client = { path = "sdk/crates/infer-client" }
 sentin8-storage-sdk = { git = "https://github.com/Sentin8/sentin8-storage", tag = "storage-sdk-v1.0.1" }
 sentin8-infer-sdk = { path = "sdk/facade" }
