@@ -17,7 +17,7 @@ use axum::response::sse::{Event, Sse};
 
 /// Serialize one SSE event (json_data's Result collapses to the event or
 /// a fallback comment; a serialize failure never kills the stream).
-fn sse_json<T: serde::Serialize>(payload: T) -> Event {
+pub(crate) fn sse_json<T: serde::Serialize>(payload: T) -> Event {
     Event::default()
         .json_data(payload)
         .unwrap_or_else(|_| Event::default().comment("serialization failed"))
@@ -132,6 +132,187 @@ fn err_wire(e: WireError) -> (StatusCode, String) {
     (StatusCode::from_u16(e.status()).unwrap(), e.to_string())
 }
 
+/// The typed overload answer: 429 with `Retry-After` (the error channel
+/// carries no headers, so admission refusal builds a real response).
+pub(crate) fn overload_response(message: String) -> axum::response::Response {
+    let mut resp = (StatusCode::TOO_MANY_REQUESTS, message).into_response();
+    resp.headers_mut()
+        .insert("retry-after", axum::http::HeaderValue::from_static("1"));
+    resp
+}
+
+/// An admitted generation handed back to a caller-shaped response
+/// builder. The chat and Responses surfaces differ only in how they
+/// render the result, so admission, budgeting, rendering, and
+/// tokenization live here once (DESIGN.md §2 request lifecycle).
+pub(crate) struct AdmittedGeneration {
+    /// The worker's event stream.
+    pub handle: crate::engine::GenHandle,
+    /// The served model name (echoed on the wire).
+    pub model_name: String,
+}
+
+/// Resolve the active chat model, enforce the token budgets, render the
+/// artifact's chat template, tokenize, and take a generation slot. A 429
+/// here is the honest overload answer (`Retry-After: 1`).
+pub(crate) async fn admit_chat_generation(
+    state: &AppState,
+    req: &ChatCompletionRequest,
+) -> Result<AdmittedGeneration, (StatusCode, String)> {
+    let spec = state.registry.active_chat().ok_or_else(|| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "no active chat model - an operator must activate one".to_string(),
+        )
+    })?;
+    if !req.model.is_empty() && req.model != spec.name {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "model '{}' is not served (active chat model: '{}')",
+                req.model, spec.name
+            ),
+        ));
+    }
+    let engine_guard = state.chat.read().await;
+    let Some(engine) = engine_guard.as_ref() else {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "chat engine not loaded (no active chat model)".to_string(),
+        ));
+    };
+
+    // Token budget checks: hard caps are refused, not clamped.
+    let max_tokens = req.max_tokens.unwrap_or(state.config.default_max_tokens);
+    if max_tokens > state.config.hard_max_tokens {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "max_tokens {max_tokens} exceeds the hard cap {}",
+                state.config.hard_max_tokens
+            ),
+        ));
+    }
+
+    let prompt = crate::pipeline::render_chat(&engine.front().template_source, req)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    let front = engine.front();
+    let encoded = front
+        .tokenizer
+        .encode(prompt.as_str(), false)
+        .map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("tokenize failed: {e}"),
+            )
+        })?;
+    let input_ids = encoded.get_ids().to_vec();
+    if input_ids.len() > state.config.max_input_tokens {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "prompt {} tokens exceeds the input cap {}",
+                input_ids.len(),
+                state.config.max_input_tokens
+            ),
+        ));
+    }
+    if input_ids.len() + max_tokens as usize > spec.context_length {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "prompt + max_tokens exceeds the model context window ({})",
+                spec.context_length
+            ),
+        ));
+    }
+
+    let handle = engine
+        .generate(GenRequest {
+            input_ids,
+            eos: front.eos,
+            temperature: req.temperature,
+            seed: req.seed,
+            max_tokens,
+            stops: req.stop.clone().unwrap_or_default(),
+            tool_parse: !req.tools.is_empty() && req.tool_choice.as_deref() != Some("none"),
+        })
+        .await
+        .map_err(|e| {
+            if e.to_string().contains("admission refused") {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "all generation slots busy".to_string(),
+                )
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+            }
+        })?;
+    Ok(AdmittedGeneration {
+        handle,
+        model_name: spec.name.clone(),
+    })
+}
+
+/// A drained generation.
+pub(crate) struct GenerationOutcome {
+    /// The assistant text.
+    pub content: String,
+    /// The tool calls the model requested (empty when none).
+    pub tool_calls: Vec<crate::wire::WireToolCall>,
+    /// Exact token accounting.
+    pub usage: Usage,
+    /// `stop` | `tool_calls` | `length` | `aborted`.
+    pub finish_reason: String,
+}
+
+/// Drain a generation to completion (the buffered path).
+pub(crate) async fn drain_chat_generation(
+    mut handle: crate::engine::GenHandle,
+) -> Result<GenerationOutcome, (StatusCode, String)> {
+    let mut content = String::new();
+    let mut tool_calls = Vec::new();
+    let mut finish_reason = "stop".to_string();
+    let mut usage = Usage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+    };
+    while let Some(ev) = handle.events.recv().await {
+        match ev {
+            GenEvent::Delta(t) => content.push_str(&t),
+            GenEvent::ToolCalls(c) => {
+                tool_calls = c;
+                finish_reason = "tool_calls".into();
+            }
+            GenEvent::Finish {
+                prompt_tokens,
+                completion_tokens,
+                finish_reason: fr,
+            } => {
+                usage = Usage {
+                    prompt_tokens,
+                    completion_tokens,
+                };
+                if tool_calls.is_empty() {
+                    finish_reason = fr;
+                }
+            }
+            GenEvent::Failed(msg) => {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("generation failed: {msg}"),
+                ))
+            }
+        }
+    }
+    Ok(GenerationOutcome {
+        content,
+        tool_calls,
+        usage,
+        finish_reason,
+    })
+}
+
 // ── Health ─────────────────────────────────────────────────────────────────
 
 /// `GET /v1/health` - the honest posture report: device, loaded models,
@@ -205,105 +386,20 @@ pub async fn chat_completions(
     .await?;
 
     // Resolve the model (the active chat model; a named model must match
-    // the active one - the fleet serves exactly the active pair).
-    let spec = state.registry.active_chat().ok_or_else(|| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "no active chat model - an operator must activate one".to_string(),
-        )
-    })?;
-    if !req.model.is_empty() && req.model != spec.name {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "model '{}' is not served (active chat model: '{}')",
-                req.model, spec.name
-            ),
-        ));
-    }
-    let engine_guard = state.chat.read().await;
-    let Some(engine) = engine_guard.as_ref() else {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "chat engine not loaded (no active chat model)".to_string(),
-        ));
-    };
-
-    // Token budget checks: hard caps are refused, not clamped.
-    let max_tokens = req.max_tokens.unwrap_or(state.config.default_max_tokens);
-    if max_tokens > state.config.hard_max_tokens {
-        return Err((
-            StatusCode::from_u16(400).unwrap(),
-            format!(
-                "max_tokens {max_tokens} exceeds the hard cap {}",
-                state.config.hard_max_tokens
-            ),
-        ));
-    }
-
-    // Render the chat template and tokenize (the pipeline step).
-    let prompt = crate::pipeline::render_chat(&engine.front().template_source, &req)
-        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
-    let front = engine.front();
-    let encoded = front
-        .tokenizer
-        .encode(prompt.as_str(), false)
-        .map_err(|e| {
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("tokenize failed: {e}"),
-            )
-        })?;
-    let input_ids = encoded.get_ids().to_vec();
-    if input_ids.len() > state.config.max_input_tokens {
-        return Err((
-            StatusCode::from_u16(400).unwrap(),
-            format!(
-                "prompt {} tokens exceeds the input cap {}",
-                input_ids.len(),
-                state.config.max_input_tokens
-            ),
-        ));
-    }
-    if input_ids.len() + max_tokens as usize > spec.context_length {
-        return Err((
-            StatusCode::from_u16(400).unwrap(),
-            format!(
-                "prompt + max_tokens exceeds the model context window ({})",
-                spec.context_length
-            ),
-        ));
-    }
-
-    // Admission + generation (a permit or an honest 429, DESIGN.md §7).
-    let gen = engine
-        .generate(GenRequest {
-            input_ids,
-            eos: front.eos,
-            temperature: req.temperature,
-            seed: req.seed,
-            max_tokens,
-            stops: req.stop.clone().unwrap_or_default(),
-            tool_parse: !req.tools.is_empty() && req.tool_choice.as_deref() != Some("none"),
-        })
-        .await;
-    let handle = match gen {
-        Ok(h) => h,
-        Err(e) if e.to_string().contains("admission refused") => {
-            // The honest overload answer (DESIGN.md §5): 429 + Retry-After
-            // - a typed response (the error channel carries no headers).
-            let mut resp =
-                (StatusCode::TOO_MANY_REQUESTS, "all generation slots busy").into_response();
-            resp.headers_mut()
-                .insert("retry-after", axum::http::HeaderValue::from_static("1"));
-            return Ok(resp);
+    // the active one - the fleet serves exactly the active pair), enforce
+    // the budgets, render the template, tokenize, and take a slot.
+    let admitted = match admit_chat_generation(&state, &req).await {
+        Ok(a) => a,
+        // The honest overload answer (DESIGN.md §5): 429 + Retry-After.
+        Err((status, msg)) if status == StatusCode::TOO_MANY_REQUESTS => {
+            return Ok(overload_response(msg));
         }
-        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+        Err(e) => return Err(e),
     };
+    let AdmittedGeneration { handle, model_name } = admitted;
     let abort_arc = handle.abort_arc();
 
     let id = format!("chatcmpl-{}", Uuid::new_v4().simple());
-    let model_name = spec.name.clone();
     let include_usage = req
         .stream_options
         .as_ref()
@@ -439,42 +535,11 @@ pub async fn chat_completions(
     }
 
     // Buffered: drain the events into one response.
-    let mut handle = handle;
-    let mut content = String::new();
-    let mut tool_calls = Vec::new();
-    let mut finish_reason = "stop".to_string();
-    let mut usage = Usage {
-        prompt_tokens: 0,
-        completion_tokens: 0,
-    };
-    while let Some(ev) = handle.events.recv().await {
-        match ev {
-            GenEvent::Delta(t) => content.push_str(&t),
-            GenEvent::ToolCalls(c) => {
-                tool_calls = c;
-                finish_reason = "tool_calls".into();
-            }
-            GenEvent::Finish {
-                prompt_tokens,
-                completion_tokens,
-                finish_reason: fr,
-            } => {
-                usage = Usage {
-                    prompt_tokens,
-                    completion_tokens,
-                };
-                if tool_calls.is_empty() {
-                    finish_reason = fr;
-                }
-            }
-            GenEvent::Failed(msg) => {
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("generation failed: {msg}"),
-                ))
-            }
-        }
-    }
+    let outcome = drain_chat_generation(handle).await?;
+    let content = outcome.content;
+    let tool_calls = outcome.tool_calls;
+    let finish_reason = outcome.finish_reason;
+    let usage = outcome.usage;
     Ok(Json(ChatCompletionResponse {
         id,
         object: "chat.completion",
@@ -499,7 +564,7 @@ pub async fn chat_completions(
 }
 
 /// A stream wrapper aborting the worker when the client goes away.
-mod stream {
+pub(crate) mod stream {
     use futures_util::Stream;
 
     /// Aborts a generation handle when the inner stream ends (client
