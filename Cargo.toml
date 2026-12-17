@@ -113,7 +113,7 @@ sentin8-middleware = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sd
 sentin8-m2m = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.0.10" }
 sentin8-tls = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.0.10" }
 sentin8-infer-client = { path = "sdk/crates/infer-client" }
-sentin8-storage-sdk = { git = "https://github.com/Sentin8/sentin8-storage", tag = "storage-sdk-v1.0.1" }
+sentin8-storage-sdk = { git = "https://github.com/Sentin8/sentin8-storage", tag = "storage-sdk-v1.0.4" }
 sentin8-infer-sdk = { path = "sdk/facade" }
 
 # Dependency pin discipline: every cross-repo edge rides a git-tag pin (never
