@@ -146,6 +146,10 @@ fallback chain semantics for free (an env can route primary to
 
 ## 6. Internal Implementation & Invariants
 
+The shared SDK pin retains one mTLS Valkey client for each workload and
+exposure registry refresh loop. Idle refreshes reuse that client and reconnect
+only on a failed read, avoiding 30-second certificate and transport rebuilds.
+
 - **Weights are operator-enrolled artifacts.** A model row references
   a storage object; the runtime fetches, verifies the sha256, loads,
   and pins the artifact. Nothing reaches out to a public model

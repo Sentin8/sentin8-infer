@@ -45,6 +45,10 @@
 
 ## 3. Business Capabilities
 
+Registry freshness is maintained without rebuilding an mTLS Valkey client on
+every idle refresh. This keeps the inactive model runtime's background CPU and
+connection setup bounded while retaining the latest authorization snapshot.
+
 | Capability | Business rule |
 |---|---|
 | Native inference | A request authorized by the AI policy plane is answered by the active generation model; the response carries exact token accounting the platform charges against tenant budgets |
