@@ -78,9 +78,9 @@ fi
 endef
 # Run-dir pinning (RS §4.5.1-2): ONE absolute run dir for the whole tree.
 define run_dir_fix
-export SENTIN8_RUN_DIR="$(TREE_ROOT)/.run"; \
-export SENTIN8_LOG_DIR="$(TREE_ROOT)/.run/logs"; \
-export SENTIN8_CAPTAIN_SOCK="$(TREE_ROOT)/.run/captain.sock"
+export SENTIN8_RUN_DIR="$(if $(XDG_RUNTIME_DIR),$(XDG_RUNTIME_DIR)/sentin8,$(TREE_ROOT)/tmp/sentin8)"; \
+export SENTIN8_LOG_DIR="$(TREE_ROOT)/logs"; \
+export SENTIN8_CAPTAIN_SOCK="$(SENTIN8_RUN_DIR)/captain.sock"
 endef
 # Infra guarantee (RS §4.5.1-5): PG 18 + Valkey are HARD deps.
 define infra_check
@@ -101,7 +101,7 @@ endef
 # captain services table - rows whose first column is this service's
 # type, printing the KEY column (second-to-last field = ip:port).
 define resolve_keys
-export SENTIN8_RUN_DIR="$(TREE_ROOT)/.run"; export SENTIN8_LOG_DIR="$(TREE_ROOT)/.run/logs"; export SENTIN8_CAPTAIN_SOCK="$(TREE_ROOT)/.run/captain.sock"; types="$(SERVICE_TYPES)"; keys=""; \
+export SENTIN8_RUN_DIR="$(if $(XDG_RUNTIME_DIR),$(XDG_RUNTIME_DIR)/sentin8,$(TREE_ROOT)/tmp/sentin8)"; export SENTIN8_LOG_DIR="$(TREE_ROOT)/logs"; export SENTIN8_CAPTAIN_SOCK="$(SENTIN8_RUN_DIR)/captain.sock"; types="$(SERVICE_TYPES)"; keys=""; \
 for t in $$types; do \
 	rows=$$($(CLI_RUN) captain services --no-infra 2>/dev/null | awk -v t="$$t" '$$1==t {print $$(NF-1)}'); \
 	keys="$$keys $$rows"; \
@@ -126,7 +126,7 @@ lint: ## cargo fmt -- --check
 
 clean: ## cargo clean
 	@$(CARGO) clean
-	@rm -rf .run .run/logs .tmp
+	@rm -rf logs tmp .tmp
 
 start: ## Start THIS service: infra + trimmed boot if captain is down; idempotent otherwise
 	@test -f $(ROOT_ENV) || { echo "ERROR: no root env - create $(ROOT_ENV) (copy .env.example)" >&2; exit 1; }
