@@ -100,7 +100,7 @@ CREATE POLICY outbox_update ON infer.outbox FOR UPDATE
 -- ── Audit journal (DBX - the canonical 15-column shape; the shared SDK
 -- pusher drains unpushed rows to Sys POST /v1/audit). Admin mutations
 -- journal with the acting caller's env; the relay drains per-env through
--- the tenant-context helper (AUDJOUR-2's shape).
+-- the tenant-context helper (its shape).
 CREATE TABLE IF NOT EXISTS infer.audit_journal (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
