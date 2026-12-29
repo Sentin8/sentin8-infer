@@ -111,13 +111,10 @@ fn resolve_env(
     };
     let parsed = Uuid::parse_str(target)
         .map_err(|_| (StatusCode::BAD_REQUEST, "target_env_id is not a UUID".to_string()))?;
-    if parsed == own || a.has_scope("sys:admin") || a.has_scope("sentin8:sys:admin") {
-        return Ok(parsed);
-    }
-    Err((
-        StatusCode::FORBIDDEN,
-        "target_env_id is outside the caller's environment".to_string(),
-    ))
+    // Cross-env authority (hardening §3.23.4): the shared rule replaces the
+    // old scope-only check.
+    a.authorize_target_env(parsed)?;
+    Ok(parsed)
 }
 
 /// A stored row projected onto the wire object.
