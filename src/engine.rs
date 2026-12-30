@@ -202,14 +202,30 @@ fn run_generation(
     // Feed a 2-D batch of one: (1, seq). The loaders expect a batch
     // dimension; a bare 1-D tensor is rejected by qwen2 (and ambiguous
     // for llama).
+    //
+    // PREFILL ONCE, THEN DECODE ONE TOKEN PER STEP (DESIGN.md §7): the
+    // quantized loaders carry a per-layer KV cache keyed on `index_pos`
+    // (`index_pos == 0` resets it, `> 0` appends to it). Re-feeding the
+    // whole sequence every step recomputed attention over all prior tokens
+    // and made generation quadratic in sequence length (a 23-token answer
+    // took over two minutes on CPU). The prompt is forwarded once as a
+    // (1, prompt_len) batch; each subsequent step forwards the single new
+    // token with the running `index_pos`.
     let seq_len = req.input_ids.len();
+    // The engine keeps one model instance across generations, so its
+    // per-layer KV cache must start empty for this call (the loaders reset
+    // on `index_pos == 0`, but an aborted earlier call could leave cached
+    // state; clear explicitly to be certain).
+    model.weights.clear_kv_cache();
     let mut input = Tensor::new(req.input_ids.as_slice(), device)?.reshape((1, seq_len))?;
     for _step in 0..req.max_tokens {
         if abort.load(std::sync::atomic::Ordering::Relaxed) {
             finish_reason = "aborted".into();
             break;
         }
-        // The quantized forward: (1, seq) -> logits (1, seq, vocab).
+        // The quantized forward: (1, seq) -> logits (1, vocab) for the last
+        // position. The prefill passes the whole prompt; each decode step
+        // passes the one token just sampled.
         let ys = model
             .weights
             .forward(&input, index_pos)
@@ -264,12 +280,10 @@ fn run_generation(
             text_buf = decoded.clone();
             let _ = tx.try_send(GenEvent::Delta(delta));
         }
-        // Grow the input for the next forward step, keeping the (1, seq)
-        // batch shape.
-        let mut next = input.flatten_all()?.to_vec1::<u32>()?;
-        next.push(token);
-        let n = next.len();
-        input = Tensor::new(next.as_slice(), device)?.reshape((1, n))?;
+        // Next decode step: the ONE token just sampled. The KV cache holds
+        // the prompt and every earlier token, so the forward pass is O(1)
+        // in sequence length instead of re-attending the whole history.
+        input = Tensor::new(&[token], device)?.reshape((1, 1))?;
     }
     if finish_reason == "stop" && generated.len() as u32 >= req.max_tokens {
         finish_reason = "length".into();

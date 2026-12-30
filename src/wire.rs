@@ -222,8 +222,148 @@ pub struct ModelRecord {
     pub status: String,
 }
 
+/// The operator's model-enrollment payload (infer DESIGN.md §4).
+///
+/// The row is written with `status = 'available'`; a chat family requires
+/// the chat-template config artifact (`config_ref`) and an embedding family
+/// requires `embedding_dims`. Validation runs before any Storage or DB call.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct EnrollModelRequest {
+    /// Served name (the `model` on the wire).
+    pub name: String,
+    /// Loader key (`llama` | `qwen2` | `bert`).
+    pub family: String,
+    /// Artifact quantization.
+    #[serde(default = "default_quantization")]
+    pub quantization: String,
+    /// Declared context window.
+    pub context_length: u32,
+    /// Embedding dims (embedding models only).
+    #[serde(default)]
+    pub embedding_dims: Option<u32>,
+    /// Sentin8:Storage object reference (weights artifact).
+    pub storage_ref: String,
+    /// Sentin8:Storage object reference (tokenizer.json).
+    pub tokenizer_ref: String,
+    /// Sentin8:Storage object reference (tokenizer_config.json; chat models).
+    #[serde(default)]
+    pub config_ref: Option<String>,
+    /// Weights artifact digest (64 lowercase hex digits).
+    pub sha256: String,
+}
+
+/// The operator's model-metadata update payload (infer DESIGN.md §4). Every
+/// field is optional; a present field replaces the current value.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateModelRequest {
+    /// Replacement quantization.
+    #[serde(default)]
+    pub quantization: Option<String>,
+    /// Replacement context window.
+    #[serde(default)]
+    pub context_length: Option<u32>,
+    /// Replacement embedding dims.
+    #[serde(default)]
+    pub embedding_dims: Option<u32>,
+    /// Replacement weights object reference.
+    #[serde(default)]
+    pub storage_ref: Option<String>,
+    /// Replacement tokenizer object reference.
+    #[serde(default)]
+    pub tokenizer_ref: Option<String>,
+    /// Replacement chat-template config reference.
+    #[serde(default)]
+    pub config_ref: Option<String>,
+    /// Replacement weights digest.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// Default quantization when an enroll request omits it.
+fn default_quantization() -> String {
+    "q8_0".to_string()
+}
+
+/// The loader keys the registry admits.
+pub const MODEL_FAMILIES: &[&str] = &["llama", "qwen2", "bert"];
+
+/// The quantization set the schema admits.
+pub const MODEL_QUANTIZATIONS: &[&str] = &[
+    "q4_0", "q4_1", "q4_k", "q5_0", "q5_1", "q5_k", "q6_k", "q8_0", "f16", "f32",
+];
+
+/// True for a chat family (takes the `active_chat` seat; requires a template).
+pub fn is_chat_family(family: &str) -> bool {
+    matches!(family, "llama" | "qwen2")
+}
+
+/// Validate an enroll payload (infer DESIGN.md §4). Pure - no I/O.
+///
+/// # Errors
+/// Returns [`WireError`] naming the offending field.
+pub fn validate_enroll(req: &EnrollModelRequest) -> Result<(), WireError> {
+    if req.name.trim().is_empty() {
+        return Err(WireError::Bad("name is required".into()));
+    }
+    if !MODEL_FAMILIES.contains(&req.family.as_str()) {
+        return Err(WireError::Bad(format!(
+            "family '{}' is not a loader key (supported: {})",
+            req.family,
+            MODEL_FAMILIES.join(", ")
+        )));
+    }
+    if !MODEL_QUANTIZATIONS.contains(&req.quantization.as_str()) {
+        return Err(WireError::Bad(format!(
+            "quantization '{}' is not supported (supported: {})",
+            req.quantization,
+            MODEL_QUANTIZATIONS.join(", ")
+        )));
+    }
+    if req.context_length == 0 {
+        return Err(WireError::Bad(
+            "context_length must be greater than zero".into(),
+        ));
+    }
+    if is_chat_family(&req.family) {
+        let has_config = req
+            .config_ref
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_config {
+            return Err(WireError::Bad(format!(
+                "chat family '{}' requires config_ref (the chat-template artifact)",
+                req.family
+            )));
+        }
+    } else if req.family == "bert" && req.embedding_dims.unwrap_or(0) == 0 {
+        return Err(WireError::Bad(
+            "embedding family 'bert' requires embedding_dims".into(),
+        ));
+    }
+    if !is_sha256_hex(&req.sha256) {
+        return Err(WireError::Bad(
+            "sha256 must be 64 lowercase hex digits (the weights artifact digest)".into(),
+        ));
+    }
+    for (field, value) in [
+        ("storage_ref", &req.storage_ref),
+        ("tokenizer_ref", &req.tokenizer_ref),
+    ] {
+        if value.trim().is_empty() {
+            return Err(WireError::Bad(format!("{field} is required")));
+        }
+    }
+    Ok(())
+}
+
+/// True for a 64-character lowercase hexadecimal digest.
+pub fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The registry row's full shape (the admin + loader contract).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ModelSpec {
     /// Row id.
     pub id: uuid::Uuid,

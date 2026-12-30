@@ -67,10 +67,17 @@ pub async fn get_admin_ui(
             }))
             .build(),
         "models" => AdminPage::new("Model Registry")
+            .action(AdminUiAction {
+                label: "Enroll Model".into(),
+                action_type: AdminUiActionType::Link,
+                route: Some("models/new".into()),
+                endpoint: None,
+                icon: Some("add".into()),
+            })
             .widget(SduiWidget::DataTable(WidgetDataTable {
                 columns: vec![
                     WidgetDataTableColumn {
-                        key: "name".into(),
+                        key: "id".into(),
                         label: "Model".into(),
                         sortable: true,
                         width: None,
@@ -104,13 +111,56 @@ pub async fn get_admin_ui(
                 page_size: 25,
                 empty_message: Some("No models enrolled".into()),
                 row_link: None,
-                row_actions: vec![WidgetButton {
-                    label: "Activate".into(),
-                    button_type: ButtonType::Primary,
-                    route: None,
-                    endpoint: Some("models/{name}/activate".into()),
-                    icon: None,
-                }],
+                row_actions: vec![
+                    WidgetButton {
+                        label: "Activate".into(),
+                        button_type: ButtonType::Primary,
+                        route: None,
+                        endpoint: Some("models/{id}/activate".into()),
+                        icon: None,
+                    },
+                    WidgetButton {
+                        label: "Retire".into(),
+                        button_type: ButtonType::Secondary,
+                        route: None,
+                        endpoint: Some("models/{id}/delete".into()),
+                        icon: None,
+                    },
+                ],
+            }))
+            .build(),
+        "models/new" => AdminPage::new("Enroll Model")
+            .widget(SduiWidget::Form(WidgetForm {
+                fields: vec![
+                    form_text("name", "Model Name", true, Some("qwen2.5-0.5b-instruct")),
+                    form_select(
+                        "family",
+                        "Family",
+                        vec![("llama", "llama"), ("qwen2", "qwen2"), ("bert", "bert")],
+                    ),
+                    form_select(
+                        "quantization",
+                        "Quantization",
+                        vec![
+                            ("q8_0", "q8_0"),
+                            ("q6_k", "q6_k"),
+                            ("q5_k", "q5_k"),
+                            ("q4_k", "q4_k"),
+                            ("f16", "f16"),
+                            ("f32", "f32"),
+                        ],
+                    ),
+                    form_number("context_length", "Context Length", true),
+                    form_number("embedding_dims", "Embedding Dims (bert only)", false),
+                    form_text("storage_ref", "Weights Object Ref", true, Some("infer/<model>/model.gguf")),
+                    form_text("tokenizer_ref", "Tokenizer Object Ref", true, Some("infer/<model>/tokenizer.json")),
+                    form_text("config_ref", "Chat Template Config Ref", false, Some("infer/<model>/tokenizer_config.json")),
+                    form_text("sha256", "Weights SHA-256", true, Some("64 lowercase hex digits")),
+                ],
+                submit_endpoint: "/v1/admin/models".into(),
+                submit_label: "Enroll Model".into(),
+                cancel_label: "Cancel".into(),
+                method: FormMethod::Post,
             }))
             .build(),
         _ => {
@@ -159,13 +209,18 @@ pub async fn get_admin_data(
             "chat_busy": state.chat.try_read().ok().and_then(|g| g.as_ref().map(|e| e.busy())),
         }))),
         "models" => {
-            // The registry snapshot - no DB on the admin read either.
+            // The registry snapshot - no DB on the admin read either. The
+            // row `id` is the served name (the registry's natural key) so
+            // the row actions (`models/{id}/activate`, `models/{id}/delete`)
+            // address the model. The list rides `data` (the SDUI envelope
+            // Sentin8:Dash reads).
             let rows: Vec<serde_json::Value> = state
                 .registry
                 .list()
                 .iter()
                 .map(|m| {
                     serde_json::json!({
+                        "id": m.name,
                         "name": m.name,
                         "family": m.family,
                         "quantization": m.quantization,
@@ -173,11 +228,66 @@ pub async fn get_admin_data(
                     })
                 })
                 .collect();
-            Ok(Json(serde_json::json!({ "rows": rows })))
+            Ok(Json(serde_json::json!({ "data": rows })))
         }
         _ => Err((
             axum::http::StatusCode::NOT_FOUND,
             format!("unknown admin resource '{resource}'"),
         )),
+    }
+}
+
+/// A required/optional text form field.
+fn form_text(
+    key: &str,
+    label: &str,
+    required: bool,
+    placeholder: Option<&str>,
+) -> WidgetFormField {
+    WidgetFormField {
+        key: key.into(),
+        label: label.into(),
+        field_type: FormFieldType::Text,
+        required,
+        placeholder: placeholder.map(str::to_string),
+        default_value: None,
+        options: None,
+        validation: None,
+        width: None,
+        help_text: None,
+        visible_if: None,
+    }
+}
+
+/// A numeric form field.
+fn form_number(key: &str, label: &str, required: bool) -> WidgetFormField {
+    WidgetFormField {
+        field_type: FormFieldType::Number,
+        ..form_text(key, label, required, None)
+    }
+}
+
+/// A single-select form field with `(value, label)` options.
+fn form_select(key: &str, label: &str, options: Vec<(&str, &str)>) -> WidgetFormField {
+    WidgetFormField {
+        key: key.into(),
+        label: label.into(),
+        field_type: FormFieldType::Select,
+        required: true,
+        placeholder: None,
+        default_value: None,
+        options: Some(
+            options
+                .into_iter()
+                .map(|(v, l)| FormFieldOption {
+                    value: v.into(),
+                    label: l.into(),
+                })
+                .collect(),
+        ),
+        validation: None,
+        width: None,
+        help_text: None,
+        visible_if: None,
     }
 }

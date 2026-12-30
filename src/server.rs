@@ -120,6 +120,18 @@ pub fn routes(
         .route("/v1/admin/ui/{*page}", get(crate::admin_ui::get_admin_ui))
         .route("/v1/admin/{resource}", get(crate::admin_ui::get_admin_data))
         .route(
+            "/v1/admin/models",
+            post(handlers::enroll_model),
+        )
+        .route(
+            "/v1/admin/models/{name}",
+            axum::routing::put(handlers::update_model).delete(handlers::delete_model),
+        )
+        .route(
+            "/v1/admin/models/{name}/delete",
+            post(handlers::delete_model_alias),
+        )
+        .route(
             "/v1/admin/models/{name}/activate",
             post(handlers::activate_model),
         )

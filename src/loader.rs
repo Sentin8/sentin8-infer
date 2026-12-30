@@ -52,6 +52,16 @@ impl ChatWeights {
                 .map_err(|e| anyhow!("qwen2 forward: {e}")),
         }
     }
+
+    /// Clear the per-layer KV cache across every layer (infer DESIGN.md §7).
+    /// Called once at the start of each generation so a shared engine never
+    /// serves a later call from an earlier call's cached attention state.
+    pub fn clear_kv_cache(&mut self) {
+        match self {
+            ChatWeights::Llama(w) => w.clear_kv_cache(),
+            ChatWeights::Qwen2(w) => w.clear_kv_cache(),
+        }
+    }
 }
 
 /// A fully loaded chat model: quantized weights + tokenizer + template.

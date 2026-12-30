@@ -166,3 +166,72 @@ fn registry_snapshot_enforces_active_pair() {
     assert_eq!(r.active_chat().unwrap().name, "chat2");
     assert!(r.active_embedding().is_none());
 }
+
+// ── Model enrollment validation (infer DESIGN.md §4) ─────────────────────
+
+fn enroll_req(family: &str) -> sentin8_infer_server::wire::EnrollModelRequest {
+    sentin8_infer_server::wire::EnrollModelRequest {
+        name: "tiny-chat".into(),
+        family: family.into(),
+        quantization: "q8_0".into(),
+        context_length: 2048,
+        embedding_dims: None,
+        storage_ref: "infer/tiny/model.gguf".into(),
+        tokenizer_ref: "infer/tiny/tokenizer.json".into(),
+        config_ref: Some("infer/tiny/tokenizer_config.json".into()),
+        sha256: "a".repeat(64),
+    }
+}
+
+#[test]
+fn enroll_accepts_a_valid_chat_payload() {
+    use sentin8_infer_server::wire::validate_enroll;
+    assert!(validate_enroll(&enroll_req("llama")).is_ok());
+    assert!(validate_enroll(&enroll_req("qwen2")).is_ok());
+}
+
+#[test]
+fn enroll_rejects_an_unknown_family() {
+    use sentin8_infer_server::wire::validate_enroll;
+    let err = validate_enroll(&enroll_req("gpt2")).unwrap_err().to_string();
+    assert!(err.contains("family"), "{err}");
+}
+
+#[test]
+fn enroll_requires_the_chat_template_artifact_for_chat_families() {
+    use sentin8_infer_server::wire::validate_enroll;
+    let mut req = enroll_req("llama");
+    req.config_ref = None;
+    assert!(validate_enroll(&req).is_err());
+    req.config_ref = Some("  ".into());
+    assert!(validate_enroll(&req).is_err());
+}
+
+#[test]
+fn enroll_requires_embedding_dims_for_bert() {
+    use sentin8_infer_server::wire::validate_enroll;
+    let mut req = enroll_req("bert");
+    req.embedding_dims = None;
+    assert!(validate_enroll(&req).is_err());
+    req.embedding_dims = Some(384);
+    assert!(validate_enroll(&req).is_ok());
+}
+
+#[test]
+fn enroll_rejects_a_malformed_digest_and_empty_refs() {
+    use sentin8_infer_server::wire::validate_enroll;
+    let mut req = enroll_req("llama");
+    req.sha256 = "not-hex".into();
+    assert!(validate_enroll(&req).is_err());
+    req.sha256 = "A".repeat(64);
+    assert!(validate_enroll(&req).is_err());
+    let mut req = enroll_req("llama");
+    req.storage_ref = String::new();
+    assert!(validate_enroll(&req).is_err());
+    let mut req = enroll_req("llama");
+    req.context_length = 0;
+    assert!(validate_enroll(&req).is_err());
+    let mut req = enroll_req("llama");
+    req.quantization = "q3_k".into();
+    assert!(validate_enroll(&req).is_err());
+}

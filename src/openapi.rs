@@ -40,6 +40,10 @@ use crate::handlers;
         handlers::chat_completions,
         handlers::embeddings,
         handlers::list_models,
+        handlers::enroll_model,
+        handlers::update_model,
+        handlers::delete_model,
+        handlers::delete_model_alias,
         handlers::activate_model,
         crate::admin_ui::get_admin_ui,
         crate::admin_ui::get_admin_data,
@@ -52,6 +56,9 @@ use crate::handlers;
         crate::wire::EmbeddingsRequest,
         crate::wire::EmbeddingsResponse,
         crate::wire::ModelRecord,
+        crate::wire::ModelSpec,
+        crate::wire::EnrollModelRequest,
+        crate::wire::UpdateModelRequest,
     ))
 )]
 pub struct InferOpenApi;

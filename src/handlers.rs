@@ -741,6 +741,133 @@ pub struct TargetEnvQuery {
     pub target_env_id: Option<String>,
 }
 
+/// Authorize an operator model-registry mutation (infer DESIGN.md §4):
+/// certificate-or-token verification, the Shield `sentin8:infer:model:write`
+/// gate, and the platform-admin marker check (`sentin8:sys:admin`) - the
+/// registry is platform-scoped, so a tenant operator is denied.
+async fn authorize_model_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<auth::AuthContext, (StatusCode, String)> {
+    let a = auth::verify_cert_or_token(&state.workload_registry, &state.config, headers).await?;
+    policy::require_policy(
+        &state.policy,
+        &a,
+        headers,
+        sentin8::shield::EvalTarget::new("sentin8:infer:model:write"),
+    )
+    .await?;
+    if !a.is_platform_admin() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "model registry administration is platform-admin only".to_string(),
+        ));
+    }
+    Ok(a)
+}
+
+/// `POST /v1/admin/models` - enroll a model into the registry (DESIGN.md
+/// §4). Platform-admin only; verifies the referenced artifacts exist before
+/// the row is written.
+#[utoipa::path(
+    post,
+    operation_id = "infer.enroll_model",
+    path = "/v1/admin/models",
+    request_body = crate::wire::EnrollModelRequest,
+    responses(
+        (status = 200, description = "Model enrolled (status=available)"),
+        (status = 400, description = "Invalid enrollment payload"),
+        (status = 403, description = "Platform-admin required"),
+        (status = 409, description = "Model name already enrolled"),
+        (status = 422, description = "Referenced artifact missing in Storage"),
+    ),
+    tag = "infer",
+)]
+pub async fn enroll_model(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<crate::wire::EnrollModelRequest>,
+) -> Result<Json<crate::wire::ModelSpec>, (StatusCode, String)> {
+    let a = authorize_model_admin(&state, &headers).await?;
+    let spec = crate::registry_admin::enroll(&state, &a, &headers, req).await?;
+    Ok(Json(spec))
+}
+
+/// `PUT /v1/admin/models/{name}` - update a model's metadata (DESIGN.md
+/// §4). Platform-admin only.
+#[utoipa::path(
+    put,
+    operation_id = "infer.update_model",
+    path = "/v1/admin/models/{name}",
+    request_body = crate::wire::UpdateModelRequest,
+    responses(
+        (status = 200, description = "Model metadata updated"),
+        (status = 400, description = "Invalid update payload"),
+        (status = 403, description = "Platform-admin required"),
+        (status = 404, description = "Unknown model"),
+        (status = 422, description = "Referenced artifact missing in Storage"),
+    ),
+    tag = "infer",
+)]
+pub async fn update_model(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<crate::wire::UpdateModelRequest>,
+) -> Result<Json<crate::wire::ModelSpec>, (StatusCode, String)> {
+    let a = authorize_model_admin(&state, &headers).await?;
+    let spec = crate::registry_admin::update(&state, &a, &headers, &name, req).await?;
+    Ok(Json(spec))
+}
+
+/// `DELETE /v1/admin/models/{name}` - retire a model (DESIGN.md §4). An
+/// active seat is refused; platform-admin only.
+#[utoipa::path(
+    delete,
+    operation_id = "infer.delete_model",
+    path = "/v1/admin/models/{name}",
+    responses(
+        (status = 204, description = "Model retired"),
+        (status = 403, description = "Platform-admin required"),
+        (status = 404, description = "Unknown model"),
+        (status = 409, description = "Model holds the active seat"),
+    ),
+    tag = "infer",
+)]
+pub async fn delete_model(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let a = authorize_model_admin(&state, &headers).await?;
+    crate::registry_admin::delete(&state, &a, &headers, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/admin/models/{name}/delete` - SDUI alias of the DELETE route
+/// (the renderer only issues POST for a row action).
+#[utoipa::path(
+    post,
+    operation_id = "infer.delete_model_alias",
+    path = "/v1/admin/models/{name}/delete",
+    responses(
+        (status = 200, description = "Model retired (SDUI redirect envelope)"),
+        (status = 403, description = "Platform-admin required"),
+        (status = 404, description = "Unknown model"),
+        (status = 409, description = "Model holds the active seat"),
+    ),
+    tag = "infer",
+)]
+pub async fn delete_model_alias(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<sentin8::sdui::response::AdminUiResponse>, (StatusCode, String)> {
+    let a = authorize_model_admin(&state, &headers).await?;
+    crate::registry_admin::delete(&state, &a, &headers, &name).await?;
+    Ok(Json(sentin8::sdui::response::AdminUiResponse::redirect("models")))
+}
+
 /// `POST /v1/admin/models/{name}/activate` - the activation swap
 /// (DESIGN.md §3): drains in-flight generations, swaps the pointer;
 /// a failed load keeps the current model serving.
@@ -760,23 +887,7 @@ pub async fn activate_model(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let a = auth::verify_cert_or_token(&state.workload_registry, &state.config, &headers).await?;
-    policy::require_policy(
-        &state.policy,
-        &a,
-        &headers,
-        sentin8::shield::EvalTarget::new("sentin8:infer:model:write"),
-    )
-    .await?;
-    // Platform-scoped admin: the caller must hold the platform-admin
-    // flag (scope `sys:admin`) - a tenant operator cannot activate.
-    let is_platform_admin = a.claims.scope.split(' ').any(|s| s == "sys:admin");
-    if !is_platform_admin {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "model activation is platform-admin only".to_string(),
-        ));
-    }
+    let _a = authorize_model_admin(&state, &headers).await?;
     // The swap drains in-flight generations then loads the new model
     // (DESIGN.md §3); the response confirms the swap.
     let accepted = serde_json::json!({

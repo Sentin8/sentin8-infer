@@ -153,7 +153,12 @@ only on a failed read, avoiding 30-second certificate and transport rebuilds.
 - **Weights are operator-enrolled artifacts.** A model row references
   a storage object; the runtime fetches, verifies the sha256, loads,
   and pins the artifact. Nothing reaches out to a public model
-  registry; a tenant cannot enroll a model, only the operator.
+  registry; a tenant cannot enroll a model, only the operator. The
+  operator registry surface is `POST/PUT/DELETE /v1/admin/models`
+  (plus the Dash `models` pages); enrollment verifies the referenced
+  Storage artifacts exist before the row is written, retirement
+  refuses the active seat, and every mutation emits its catalog event
+  and audit row in the same transaction.
 - **Every request carries the caller's identity.** The 8-step
   pipeline runs unchanged; scopes are `sentin8:infer:chat:write`,
   `sentin8:infer:embeddings:write`, `sentin8:infer:model:read`,
