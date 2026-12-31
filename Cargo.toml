@@ -75,9 +75,13 @@ memmap2 = "0.9"
 [features]
 default = []
 # Accelerator backends are OPTIONAL build features; the CPU path is the
-# baseline on every host (DESIGN.md invariant 7).
-cuda = ["candle-core/cuda"]
-metal = ["candle-core/metal"]
+# baseline on every host (DESIGN.md invariant 7). Each backend fans out to
+# the WHOLE candle stack: candle-nn's custom ops (rms-norm, layer-norm,
+# softmax) and candle-transformers' quantized models carry their own `cuda`
+# / `metal` feature, so wiring only candle-core leaves the forward with no
+# CUDA rms-norm ("no cuda implementation for rms-norm", DESIGN.md §2).
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
 mkl = ["candle-core/mkl"]
 
 [dev-dependencies]
@@ -113,7 +117,7 @@ sentin8-middleware = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sd
 sentin8-m2m = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.0.13" }
 sentin8-tls = { git = "https://github.com/Sentin8/sentin8-sdk", tag = "sdk-v1.0.13" }
 sentin8-infer-client = { path = "sdk/crates/infer-client" }
-sentin8-storage-sdk = { git = "https://github.com/Sentin8/sentin8-storage", tag = "storage-sdk-v1.0.4" }
+sentin8-storage-sdk = { git = "https://github.com/Sentin8/sentin8-storage", tag = "storage-sdk-v1.0.5" }
 sentin8-infer-sdk = { path = "sdk/facade" }
 
 # Dependency pin discipline: every cross-repo edge rides a git-tag pin (never

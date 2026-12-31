@@ -43,6 +43,31 @@ pub fn build_supports_accel() -> bool {
     cfg!(any(feature = "cuda", feature = "metal"))
 }
 
+/// Bind the accelerator context to the CALLING thread (DESIGN.md §8
+/// invariant 11).
+///
+/// A CUDA context is thread-bound: cudarc's `CudaSlice::drop` frees device
+/// memory without binding the context, so a tensor dropped on a thread that
+/// never bound it records a sticky `CUDA_ERROR_INVALID_CONTEXT` that
+/// poisons the next request (the alternating ok/fail symptom). Generation
+/// runs on a thread spawned per request and embeddings on a blocking-pool
+/// thread; every task that touches a tensor calls this first.
+///
+/// A no-op on the CPU device and on a build without an accelerator feature.
+pub fn bind_thread(device: &Device) {
+    #[cfg(feature = "cuda")]
+    if let Device::Cuda(d) = device {
+        // The stream's context is the exact one the device's tensors were
+        // allocated from. binding is idempotent and cheap.
+        let ctx = d.cuda_stream().context().clone();
+        if let Err(e) = ctx.bind_to_thread() {
+            tracing::warn!(error = %e, "infer: CUDA context bind to thread failed");
+        }
+    }
+    #[cfg(not(feature = "cuda"))]
+    let _ = device;
+}
+
 /// Select the device at boot (DESIGN.md \u00a72).
 ///
 /// Order: CUDA, then Metal, then the CPU baseline. Each accelerator is
@@ -145,6 +170,15 @@ mod tests {
         } else {
             assert_eq!(p.device, "cpu");
         }
+    }
+
+    /// Binding a CPU device to a thread is a no-op and never panics
+    /// (DESIGN.md §8 invariant 11); it is safe to call from any task.
+    #[test]
+    fn bind_thread_is_a_noop_on_cpu() {
+        bind_thread(&Device::Cpu);
+        // Calling twice must also be harmless (idempotent by contract).
+        bind_thread(&Device::Cpu);
     }
 
     /// build_supports_accel() and the posture agree on a default build:

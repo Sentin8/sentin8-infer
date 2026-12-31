@@ -131,6 +131,18 @@ generation + embedding models (weights resident for the process lifetime)
   the toolkit; the RUN host needs only the driver (already required by
   any GPU node). The toolkit root is discovered, never hardcoded:
   `CUDA_HOME`, else `nvcc` on `PATH`, else the `/usr/local/cuda` symlink.
+- **A backend feature enables the WHOLE candle stack, not only
+  `candle-core`.** candle's nn ops (rms-norm, layer-norm, softmax,
+  silu, rope) live in `candle-nn` behind THAT crate's own `cuda` feature
+  and the quantized transformers in `candle-transformers` behind its
+  `cuda` feature. Enabling only `candle-core/cuda` produces a binary that
+  boots on CUDA and then fails at the first forward with "no cuda
+  implementation for rms-norm" (candle's custom-op default) - the device
+  probes fine, so the fault only appears on the first generation. The
+  service's `cuda` feature therefore fans out to all three
+  (`candle-core/cuda`, `candle-nn/cuda`, `candle-transformers/cuda`) and
+  `metal` likewise; a feature-wiring regression is caught by the CUDA
+  smoke test in §9.
 - **The toolkit version is pinned for cudarc's gate.** cudarc's build
   script maps `nvcc --version` to a small supported-version table and
   refuses an unknown one (observed: toolkit 13.5 rejected while cudarc
@@ -489,6 +501,19 @@ graph LR
 10. A registry row never references a missing artifact (enroll checks
     the Storage object before insert) and the active seat is never
     deleted (retire refuses an active row).
+11. **Every thread that touches a CUDA tensor binds the CUDA context to
+    itself first.** A CUDA context is thread-bound and cudarc's
+    `CudaSlice::drop` frees device memory WITHOUT binding the context,
+    recording a sticky `CUDA_ERROR_INVALID_CONTEXT` on the context that
+    the next `check_err` surfaces. Because generation runs on a thread
+    spawned per request (`infer-gen`) and embeddings on a
+    `spawn_blocking` pool thread, an unbound tensor drop poisons the
+    NEXT request: observed live as an alternating ok/fail pattern (every
+    other completion answered 0 tokens with the error in the log).
+    `device::bind_thread(&device)` calls `CudaContext::bind_to_thread()`
+    and every generation/embed task calls it before touching any tensor
+    (and again after releasing a lock so a drop from a stale owner still
+    has a context bound). Skipped on CPU - the call is a no-op there.
 
 
 **Cross-env tenancy (hardening §3.23.4).** A caller-supplied `target_env_id`
@@ -512,9 +537,20 @@ graph TD
 - A tiny deterministic test model (synthetic weights, fixed vocab,
    written by candle's GGUF writer) rides the test fixtures so
    integration tests exercise the real engine path without a multi-GB
-   download. The live operator artifact is a real small instruct
-   model, provisioned through the same enroll endpoint (never
-   committed to git).
+   download. The live operator artifact is a real instruct model,
+   provisioned through the same enroll endpoint (never committed to
+   git).
+- **Operator reference model and accelerator posture.** The reference
+   deployment enrolls `Qwen2.5-14B-Instruct` (`qwen2` family,
+   `Q4_K_M` quantization, 16K declared context) - it fits a 24 GB GPU
+   with headroom for candle's F32 token-embedding dequantization and
+   KV cache. The runtime is accelerator-agnostic (invariant 7): a
+   `make build-infer-cuda` binary selects CUDA when a present,
+   device-verified GPU is found and otherwise serves the same model on
+   the CPU baseline; the same model row stays valid across both. An
+   artifact larger than the default Storage object cap requires the
+   storage service's `SENTIN8_STORAGE_MAX_OBJECT_BYTES` to be raised (a
+   deployment knob, not a runtime change).
 - E2E stays UI-only: provisioning through Dash, inference observed
    through an AI conversation - no direct SQL, no auth bypass.
 

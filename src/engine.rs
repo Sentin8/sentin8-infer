@@ -163,6 +163,11 @@ impl ChatEngine {
             .name("infer-gen".into())
             .spawn(move || {
                 let _permit = permit;
+                // The generation thread is freshly spawned per request, so
+                // the CUDA context is NOT bound on it yet; cudarc's tensor
+                // drops free without binding and would poison the next
+                // request (DESIGN.md §8 invariant 11).
+                crate::device::bind_thread(&device);
                 let mut guard = model.blocking_lock();
                 if let Err(e) = run_generation(&mut guard, &device, req, tx, abort_for_thread) {
                     tracing::warn!(error = %e, "infer: generation failed");
@@ -348,6 +353,9 @@ impl EmbedEngine {
         let tokens: u64 = inputs.iter().map(|v| v.len() as u64).sum();
         let vectors = tokio::task::spawn_blocking(move || -> Result<Vec<Vec<f32>>> {
             let m = model.blocking_lock();
+            // A blocking-pool thread is arbitrary; bind the CUDA context on
+            // it before touching any tensor (DESIGN.md §8 invariant 11).
+            crate::device::bind_thread(&m.model.device);
             let mut out = Vec::with_capacity(inputs.len());
             for ids in &inputs {
                 let device = m.model.device.clone();

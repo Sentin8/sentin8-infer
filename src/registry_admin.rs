@@ -115,6 +115,9 @@ pub async fn boot_load(
 /// Fetch + digest-verify + load one chat model from Storage.
 async fn load_chat_model(state: &AppState, spec: &ModelSpec) -> Result<loader::LoadedChatModel> {
     let (weights, tokenizer, config) = fetch_artifacts(state, spec).await?;
+    // The loader allocates device tensors on THIS async worker thread; bind
+    // the CUDA context first (DESIGN.md §8 invariant 11).
+    crate::device::bind_thread(&state.candle_device);
     loader::load_chat(
         spec,
         loader::verify_artifact(weights.as_slice(), &spec.sha256)?,
@@ -128,6 +131,9 @@ async fn load_chat_model(state: &AppState, spec: &ModelSpec) -> Result<loader::L
 async fn load_embed_model(state: &AppState, spec: &ModelSpec) -> Result<loader::LoadedEmbedModel> {
     let (weights, tokenizer, config) = fetch_artifacts(state, spec).await?;
     let config = config.ok_or_else(|| anyhow!("embedding model requires a config artifact"))?;
+    // The loader allocates device tensors on THIS async worker thread; bind
+    // the CUDA context first (DESIGN.md §8 invariant 11).
+    crate::device::bind_thread(&state.candle_device);
     loader::load_embed(
         spec,
         loader::verify_artifact(weights.as_slice(), &spec.sha256)?,

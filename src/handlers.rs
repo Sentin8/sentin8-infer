@@ -101,6 +101,10 @@ impl AppState {
     /// engine pointer. Invariant 6: a swap never aborts an in-flight
     /// generation - the write lock waits, the reads finish.
     pub async fn apply_swap(&self, seat: &str, payload: crate::loader::SwapPayload) {
+        // The replaced model's tensors drop on this task's thread; bind the
+        // context so the drop cannot poison the device (DESIGN.md §8
+        // invariant 11).
+        crate::device::bind_thread(&self.candle_device);
         match seat {
             "active_chat" => {
                 let mut guard = self.chat.write().await;

@@ -864,9 +864,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "437fabe77547c2447c7bdf3cc946e19db29a2832440176b419f77c80b0a9a05e"
 dependencies = [
  "candle-core",
+ "candle-metal-kernels",
  "half",
  "libc",
  "num-traits",
+ "objc2-metal",
  "rayon",
  "safetensors",
  "serde",
@@ -5406,7 +5408,7 @@ dependencies = [
 [[package]]
 name = "sentin8-storage-client"
 version = "1.0.0"
-source = "git+https://github.com/Sentin8/sentin8-storage?tag=storage-sdk-v1.0.4#d169bd07b3d5afb3626d17d1c67f77f76b7298e1"
+source = "git+https://github.com/Sentin8/sentin8-storage?tag=storage-sdk-v1.0.5#01e8ae89b5193cda32d963284b25b43fd583fb8f"
 dependencies = [
  "reqwest 0.12.28",
  "sentin8-m2m",
@@ -5421,7 +5423,7 @@ dependencies = [
 [[package]]
 name = "sentin8-storage-contracts"
 version = "1.0.0"
-source = "git+https://github.com/Sentin8/sentin8-storage?tag=storage-sdk-v1.0.4#d169bd07b3d5afb3626d17d1c67f77f76b7298e1"
+source = "git+https://github.com/Sentin8/sentin8-storage?tag=storage-sdk-v1.0.5#01e8ae89b5193cda32d963284b25b43fd583fb8f"
 dependencies = [
  "chrono",
  "serde",
@@ -5432,7 +5434,7 @@ dependencies = [
 [[package]]
 name = "sentin8-storage-sdk"
 version = "1.0.0"
-source = "git+https://github.com/Sentin8/sentin8-storage?tag=storage-sdk-v1.0.4#d169bd07b3d5afb3626d17d1c67f77f76b7298e1"
+source = "git+https://github.com/Sentin8/sentin8-storage?tag=storage-sdk-v1.0.5#01e8ae89b5193cda32d963284b25b43fd583fb8f"
 dependencies = [
  "sentin8-storage-client",
  "sentin8-storage-contracts",
